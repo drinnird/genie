@@ -18,7 +18,7 @@ object PerformanceTuning {
         val nUBatch: Int,
     )
 
-    fun llamaConfig(availableBytes: Long, computeUnit: String): LlamaConfig {
+    fun llamaConfig(availableBytes: Long, computeUnit: String, requestedContext: Int = 0): LlamaConfig {
         val cores = Runtime.getRuntime().availableProcessors().coerceAtLeast(2)
         val cpuValue = ComputeUnitValue.CPU.value ?: "cpu"
         val threads = if (computeUnit == cpuValue) {
@@ -40,7 +40,7 @@ object PerformanceTuning {
             )
         } else {
             LlamaConfig(
-                nCtx = LLAMA_CONTEXT_TOKENS,
+                nCtx = sanitizeContextChoice(requestedContext).takeIf { it != 0 } ?: LLAMA_CONTEXT_TOKENS,
                 nThreads = threads,
                 nBatch = 256,
                 nUBatch = 128,
@@ -64,6 +64,11 @@ object PerformanceTuning {
     // streaming document summarizer process substantially larger chunks.
     const val LLAMA_CONTEXT_TOKENS = 2048
     const val LLAMA_LOW_MEMORY_CONTEXT_TOKENS = 1024
+    // Zero preserves automatic memory-aware sizing. Larger settings are experimental.
+    fun contextChoices(): IntArray = intArrayOf(0, 1024, 2048, 4096, 8192)
+
+    fun sanitizeContextChoice(value: Int): Int = if (value in contextChoices()) value else 0
+
     const val QAIRT_CONTEXT_BUDGET_TOKENS = 2048
     const val DEFAULT_RESPONSE_TOKENS = 512
     const val MAX_API_RESPONSE_TOKENS = 2048

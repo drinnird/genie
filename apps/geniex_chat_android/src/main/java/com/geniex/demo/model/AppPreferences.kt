@@ -14,6 +14,15 @@ object AppPreferences {
     private const val KEY_PENDING_COMPUTE = "pending_compute"
     private const val KEY_RESUME_SERVER = "resume_server"
 
+    private fun contextKey(modelId: String) = "text_context:$modelId"
+
+    fun getTextContext(context: Context, modelId: String): Int =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getInt(contextKey(modelId), 0)
+
+    fun setTextContext(context: Context, modelId: String, tokens: Int): Boolean =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            .putInt(contextKey(modelId), tokens).commit()
+
     fun getSelectedModelId(context: Context): String? =
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(KEY_SELECTED_MODEL, null)
 

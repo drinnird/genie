@@ -355,8 +355,8 @@ class MainActivity : FragmentActivity() {
                 val activeCompute = InferenceBridge.requestedComputeUnit?.uppercase() ?: model.computeSummary
                 val canChangeCompute = active && model.getSupportPluginIds().size > 1
                 tvSelectedModelStatus.text = when {
-                    canChangeCompute -> "Active • $activeCompute • tap to change compute"
-                    active -> "Active • $activeCompute"
+                    canChangeCompute -> "Active • $activeCompute • ${InferenceBridge.contextWindowTokens} ctx • tap to change compute"
+                    active -> "Active • $activeCompute • ${InferenceBridge.contextWindowTokens} ctx"
                     anyModelLoaded -> "Ready to switch • ${model.computeSummary}"
                     available -> "Ready to load • ${model.computeSummary}"
                     else -> "Not downloaded • ${model.computeSummary}"
@@ -953,7 +953,10 @@ class MainActivity : FragmentActivity() {
                     // time in the AI Hub bundle) — and the Kotlin ModelConfig defaults
                     // are non-zero, so zero them explicitly for the qairt path.
                     val isQairt = pluginId == "qairt"
-                    val llamaTuning = if (isQairt) null else PerformanceTuning.llamaConfig(availableBytes, requestedCompute)
+                    val requestedContext = if (isQairt) 0 else
+                        AppPreferences.getTextContext(this@MainActivity, selectModelData.id)
+                    val llamaTuning = if (isQairt) null else
+                        PerformanceTuning.llamaConfig(availableBytes, requestedCompute, requestedContext)
                     val conf =
                         if (isQairt) {
                             ModelConfig(nCtx = 0, nGpuLayers = 0)
@@ -973,7 +976,7 @@ class MainActivity : FragmentActivity() {
                         } else {
                             "runtime=$pluginId compute=$requestedCompute nCtx=${llamaTuning!!.nCtx} " +
                                 "nThreads=${llamaTuning.nThreads} nBatch=${llamaTuning.nBatch} " +
-                                "nUBatch=${llamaTuning.nUBatch} nGpuLayers=$nGpuLayers thinking=$enableThinking"
+                                "nUBatch=${llamaTuning.nUBatch} nGpuLayers=$nGpuLayers thinking=$enableThinking requestedContext=$requestedContext"
                         },
                     )
                     DiagnosticsLogger.modelLoadStage("LLM_BUILDER_CREATE_BEGIN")
@@ -1188,18 +1191,60 @@ class MainActivity : FragmentActivity() {
             }
             menu.add(0, MENU_WEB_SERVER, 2, "Web server")
             menu.add(0, MENU_DIAGNOSTICS, 3, "Diagnostics")
+            contextSettingsModel()?.let { menu.add(0, MENU_TEXT_CONTEXT, 4, "Text context window") }
             setOnMenuItemClickListener { item ->
                 when (item.itemId) {
                     MENU_MANAGE_MODELS -> btnModels.performClick()
                     MENU_CHANGE_COMPUTE -> showComputePickerForActiveModel()
                     MENU_WEB_SERVER -> btnServer.performClick()
                     MENU_DIAGNOSTICS -> btnDiagnostics.performClick()
+                    MENU_TEXT_CONTEXT -> showTextContextSettings()
                     else -> return@setOnMenuItemClickListener false
                 }
                 true
             }
             show()
         }
+    }
+
+    private fun contextSettingsModel(): ModelData? {
+        val model = activeModelForComputeSwitch()
+            ?: modelList.firstOrNull { it.id == selectModelId } ?: return null
+        val runtime = if (InferenceBridge.activeModelId == model.id) InferenceBridge.activeRuntimeId else model.runtime
+        return model.takeIf { (it.type == "chat" || it.type == "llm") && runtime.equals("llama_cpp", ignoreCase = true) }
+    }
+
+    private fun showTextContextSettings() {
+        val model = contextSettingsModel() ?: return
+        if (modelLoadJob?.isActive == true || isGenerating || DocumentProcessor.isProcessing()) {
+            Toast.makeText(this, "Finish the current model operation first.", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val choices = PerformanceTuning.contextChoices()
+        val labels = arrayOf("Auto (1024 / 2048)", "1024 tokens", "2048 tokens", "4096 tokens (experimental)", "8192 tokens (experimental)")
+        val saved = PerformanceTuning.sanitizeContextChoice(AppPreferences.getTextContext(this, model.id))
+        var selected = choices.indexOf(saved).coerceAtLeast(0)
+        val active = InferenceBridge.activeModelId == model.id && hasLoadedModel()
+        val status = if (active) "Current configured context: ${InferenceBridge.contextWindowTokens} tokens." else "No active text model."
+        // A single-choice dialog cannot also show a message reliably on all themes;
+        // put the active context in its title and explain the change in a confirmation dialog.
+        AlertDialog.Builder(this)
+            .setTitle("${model.displayName}\n$status")
+            .setSingleChoiceItems(labels, selected) { _, which -> selected = which }
+            .setNegativeButton("Cancel", null)
+            .setPositiveButton("Continue") { _, _ ->
+                val requested = choices[selected]
+                AlertDialog.Builder(this)
+                    .setTitle("Save context for next model load?")
+                    .setMessage("Larger contexts use more memory and may fail on your device. Below 4 GiB available RAM, the existing 1024-token fallback remains active. The setting applies to this text model on its next load, not to the active session. Save your chat before unloading or restarting. If loading fails, return here and select Auto.")
+                    .setNegativeButton("Cancel", null)
+                    .setPositiveButton("Save") { _, _ ->
+                        val ok = AppPreferences.setTextContext(this, model.id, requested)
+                        Toast.makeText(this, if (ok) "Saved for next model load. Reload to apply." else "Could not save context preference.", Toast.LENGTH_LONG).show()
+                    }
+                    .show()
+            }
+            .show()
     }
 
     private fun activeModelForComputeSwitch(): ModelData? {
@@ -1530,7 +1575,7 @@ class MainActivity : FragmentActivity() {
                                     runOnUiThread {
                                         Toast.makeText(
                                             this@MainActivity,
-                                            "Conversation is too long for this model context. Clear older messages and try again.",
+                                            "Conversation exceeds the ${InferenceBridge.contextWindowTokens}-token context budget (estimated ${PerformanceTuning.estimatePromptTokens(formattedPrompt)} prompt tokens). Shorten the prompt or change Text context window and reload if supported.",
                                             Toast.LENGTH_LONG,
                                         ).show()
                                     }
@@ -2380,6 +2425,7 @@ class MainActivity : FragmentActivity() {
         private const val MENU_WEB_SERVER = 4102
         private const val MENU_DIAGNOSTICS = 4103
         private const val MENU_CHANGE_COMPUTE = 4104
+        private const val MENU_TEXT_CONTEXT = 4105
         private const val TAG = "GenieXDemo"
 
         /**
