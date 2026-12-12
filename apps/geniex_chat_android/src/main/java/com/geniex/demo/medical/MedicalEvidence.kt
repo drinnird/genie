@@ -2,7 +2,7 @@ package com.geniex.demo.medical
 
 /** Pure evidence policy. A model can select excerpts, never rewrite clinical facts. */
 object MedicalEvidence {
-    data class Excerpt(val id: String, val heading: String, val body: String)
+    data class Excerpt(val id: String, val heading: String, val body: String, val sourceLabel: String? = null)
     data class Reply(val title: String, val text: String, val excerpts: List<Excerpt> = emptyList(), val followup: String? = null, val summary: String? = null, val topic: String? = null, val direct: Boolean = false, val actions: List<String> = emptyList(), val tools: List<String> = emptyList())
     private val nonWord=Regex("[^\\p{L}\\p{N}]+")
     fun norm(value: String): String = value.lowercase(java.util.Locale.ROOT).replace(nonWord, " ").trim()

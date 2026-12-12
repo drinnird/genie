@@ -1,6 +1,7 @@
 package com.geniex.demo.model
 
 import android.content.Context
+import com.geniex.demo.PerformanceTuning
 
 object AppPreferences {
     private const val PREFS = "geniex_custom"
@@ -17,7 +18,7 @@ object AppPreferences {
     private fun contextKey(modelId: String) = "text_context:$modelId"
 
     fun getTextContext(context: Context, modelId: String): Int =
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getInt(contextKey(modelId), 0)
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getInt(contextKey(modelId), PerformanceTuning.DEFAULT_TEXT_CONTEXT_TOKENS)
 
     fun setTextContext(context: Context, modelId: String, tokens: Int): Boolean =
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()

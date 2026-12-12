@@ -20,3 +20,7 @@ with closing(sqlite3.connect(root/'trissels-iv-plain.db')) as d:
     d.commit()
 with closing(sqlite3.connect(root/'calc-plain.db')) as d:
     d.executescript("CREATE TABLE document(id INTEGER,title TEXT,chapter_id INTEGER); CREATE TABLE field(id INTEGER,document_id INTEGER,fieldtype_id INTEGER,content TEXT); INSERT INTO document VALUES(1,'Creatinine Clearance by Cockcroft-Gault',11763); INSERT INTO field VALUES(1,1,2462,'Synthetic equation reference only');");d.commit()
+# Add index fixture from local synthetic content.
+import importlib.util
+spec=importlib.util.spec_from_file_location('knowledge',pathlib.Path(__file__).resolve().parents[2]/'tools'/'build_knowledge_index.py');knowledge=importlib.util.module_from_spec(spec);spec.loader.exec_module(knowledge)
+knowledge.build(root/'medical-monographs.db',root/'medical-knowledge.db',False)

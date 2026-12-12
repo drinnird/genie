@@ -18,7 +18,7 @@ object PerformanceTuning {
         val nUBatch: Int,
     )
 
-    fun llamaConfig(availableBytes: Long, computeUnit: String, requestedContext: Int = 0): LlamaConfig {
+    fun llamaConfig(availableBytes: Long, computeUnit: String, requestedContext: Int = DEFAULT_TEXT_CONTEXT_TOKENS): LlamaConfig {
         val cores = Runtime.getRuntime().availableProcessors().coerceAtLeast(2)
         val cpuValue = ComputeUnitValue.CPU.value ?: "cpu"
         val threads = if (computeUnit == cpuValue) {
@@ -62,6 +62,7 @@ object PerformanceTuning {
     // baseline on phones with adequate free RAM; fall back to 1024 only when
     // Android reports less than our low-memory threshold. This also lets the
     // streaming document summarizer process substantially larger chunks.
+    const val DEFAULT_TEXT_CONTEXT_TOKENS = 8192
     const val LLAMA_CONTEXT_TOKENS = 2048
     const val LLAMA_LOW_MEMORY_CONTEXT_TOKENS = 1024
     // Zero preserves automatic memory-aware sizing. Larger settings are experimental.

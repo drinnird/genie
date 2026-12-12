@@ -2,7 +2,7 @@ package com.geniex.demo.medical
 
 /** Small, per-chat state. Never store a clinical assertion produced by the model. */
 object MedicalConversation {
-    data class State(val topic: String, val question: String, val records: List<MedicalEvidence.Excerpt>)
+    data class State(val topic: String, val question: String, val records: List<MedicalEvidence.Excerpt>, val educationalContext:Boolean=MedicalSynthesis.educational(question), val turns:List<MedicalIntelligence.Turn> = emptyList())
     private val follow = Regex("^(why|how|what|which|was|were|did|does|is|are|can|could|show|explain|compare|tell|and|what about)\\b")
     fun study(question: String, state: State?): String? {
         val q = MedicalEvidence.norm(question)
@@ -33,7 +33,7 @@ object MedicalConversation {
         return when {
             Regex("\\b(overdose|overdoses|poisoning|toxicity|toxicology|toxic)\\b").containsMatchIn(q) -> "tox"
             Regex("\\b(monitor|monitoring|nursing)\\b").containsMatchIn(q) -> "monitor"
-            Regex("\\b(mechanism|how does it work|how does that work)\\b").containsMatchIn(q) -> "mechanism"
+            (Regex("\\b(mechanism|how does it work|how does that work)\\b").containsMatchIn(q) || Regex("^how does .+ work$").matches(q)) -> "mechanism"
             Regex("\\b(side effects|adverse|adverse effects)\\b").containsMatchIn(q) -> "adverse"
             Regex("\\b(contraindication|contraindications)\\b").containsMatchIn(q) -> "contraindication"
             Regex("\\b(warning|warnings|precautions)\\b").containsMatchIn(q) -> "warning"
@@ -55,6 +55,7 @@ object MedicalConversation {
             else -> null
         }
     }
+    fun isRephrase(question:String):Boolean = MedicalEvidence.norm(question) in setOf("explain that more simply","explain that","explain this","explain it","what does that mean","what does this mean","can you explain that","can you explain that more simply","why does that happen","explain the mechanism further","tell me more","go into more detail","what is the cellular mechanism","explain at the cellular level","explain it at the cellular level","at the cellular level")
     fun usePreviousMedication(question: String): Boolean {
         val q=MedicalEvidence.norm(question)
         return sectionIntent(q)!=null && (q in setOf("monitoring","side effects","adverse effects","contraindications","warnings","mechanism of action","dosing","toxicity","administration") || Regex("\\b(it|this drug|that medication|this medication)\\b").containsMatchIn(q) && !Regex("\\b(patient|my|me|he|she|child|baby|instead|switch)\\b").containsMatchIn(q))
@@ -68,7 +69,7 @@ object MedicalConversation {
     }
     fun metadata(label: String): Boolean {
         val leaf=MedicalEvidence.norm(label.substringAfterLast('/'))
-        return leaf in setOf("name","pronunciation","index terms","consumer information use and disclaimer","images","references","pricing us","pricing canada","brand names us","brand names canada") || leaf.startsWith("consumer information")
+        return leaf in setOf("name","pronunciation","index terms","consumer information use and disclaimer","images","references","pricing us","pricing canada","brand names us","brand names canada") || leaf.startsWith("consumer information") || leaf.startsWith("references ")
     }
 }
 

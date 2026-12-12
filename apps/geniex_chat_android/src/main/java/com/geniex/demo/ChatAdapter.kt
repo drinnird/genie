@@ -31,15 +31,16 @@ class ChatAdapter(private val messages: List<Message>, private val onAction: (St
         val inflater=LayoutInflater.from(parent.context)
         return when(viewType) {
             MessageType.ASSISTANT.value -> AiHolder(inflater.inflate(R.layout.item_ai_message,parent,false),markwon(parent.context),onAction)
-            MessageType.LOADING.value -> object: RecyclerView.ViewHolder(inflater.inflate(R.layout.item_loading_message,parent,false)) {}
+            MessageType.LOADING.value -> LoadingHolder(inflater.inflate(R.layout.item_loading_message,parent,false))
             MessageType.USER.value -> TextHolder(inflater.inflate(R.layout.item_user_message,parent,false))
             else -> TextHolder(inflater.inflate(R.layout.item_profile_message,parent,false))
         }
     }
     override fun onBindViewHolder(holder: RecyclerView.ViewHolder, position: Int) {
         val m=messages[position]
-        when(holder) { is AiHolder -> holder.bind(m); is TextHolder -> holder.text.text=m.content }
+        when(holder) { is AiHolder -> holder.bind(m); is TextHolder -> holder.text.text=m.content; is LoadingHolder -> holder.text.text=m.content.ifBlank{"Consulting medical library…"} }
     }
+    private class LoadingHolder(view:View):RecyclerView.ViewHolder(view) { val text:TextView=view.findViewById(R.id.tv_loading) }
     private class TextHolder(view:View):RecyclerView.ViewHolder(view) { val text:TextView=view.findViewById(R.id.tv_message) }
     private class AiHolder(view:View,private val renderer:Markwon,private val onAction:(String)->Unit):RecyclerView.ViewHolder(view) {
         private val text:TextView=view.findViewById(R.id.tv_message)
@@ -72,7 +73,7 @@ class ChatAdapter(private val messages: List<Message>, private val onAction: (St
                 else {renderer.setMarkdown(source,message.evidence.orEmpty());source.visibility=View.VISIBLE;sourceButton.text="Hide source evidence"}
             }
             metricsButton.visibility=if(message.diagnostics.isNullOrBlank()) View.GONE else View.VISIBLE
-            metricsButton.text="Performance"
+            metricsButton.text="Evidence review & performance"
             metricsButton.setOnClickListener {
                 if(metrics.visibility==View.VISIBLE){metrics.visibility=View.GONE;metrics.text=""}
                 else {metrics.text=message.diagnostics;metrics.visibility=View.VISIBLE}

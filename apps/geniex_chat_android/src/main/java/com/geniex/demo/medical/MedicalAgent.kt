@@ -16,6 +16,6 @@ object MedicalAgent {
     fun combine(replies:List<MedicalEvidence.Reply>):MedicalEvidence.Reply {
         val text=replies.joinToString("\n\n---\n\n"){"## ${it.title}\n${it.text}"}
         val summary="Related local references (independent findings; no causal or treatment relationship established):\n\n"+replies.joinToString("\n\n"){"**${it.topic ?: it.title}**\n${it.summary ?: it.text}"}
-        return MedicalEvidence.Reply("Related medical evidence",text,replies.flatMap{it.excerpts},summary=summary,direct=true,actions=replies.flatMap{it.actions}.distinct().take(5))
+        return MedicalEvidence.Reply("Related medical evidence",text,replies.flatMap{it.excerpts},summary=summary,topic=replies.mapNotNull{it.topic}.distinct().joinToString(" + ").takeIf{it.isNotBlank()},direct=true,actions=replies.flatMap{it.actions}.distinct().take(5))
     }
 }

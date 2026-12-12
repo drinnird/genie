@@ -1,3 +1,5 @@
+> **GenieX Medical Alpha 4:** See [ALPHA4_RELEASE.md](ALPHA4_RELEASE.md) for build, context, intelligence, evidence review and regression-test details. Historical upstream documentation follows.
+
 # Custom GenieX Chat Android
 
 Minimal customized Android source based on Qualcomm AI Hub Apps v0.37.2.

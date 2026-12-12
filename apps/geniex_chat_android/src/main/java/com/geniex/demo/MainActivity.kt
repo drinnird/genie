@@ -14,6 +14,9 @@ import com.geniex.demo.medical.MedicalEvidence
 import com.geniex.demo.medical.MedicalChatHistory
 import com.geniex.demo.medical.MedicalConversation
 import com.geniex.demo.medical.MedicalAgent
+import com.geniex.demo.medical.MedicalIntelligence
+import com.geniex.demo.medical.MedicalSynthesis
+import com.geniex.demo.medical.MedicalRegression
 import java.time.Instant
 import java.time.LocalDateTime
 import java.time.format.DateTimeFormatter
@@ -86,9 +89,12 @@ class MainActivity : FragmentActivity() {
     @Volatile private var medicalImporting = false
     @Volatile private var medicalStopRequested = false
     private val medicalChatHistory = MedicalChatHistory()
-    private data class PendingExport(val text: String, val clearAfterSave: Boolean)
+    private data class PendingExport(val text: String, val clearAfterSave: Boolean, val regression: Boolean = false)
     private var pendingExport: PendingExport? = null
     private var medicalExporting = false
+    private var lastRegressionReport: String? = null
+    private val regressionReportFile by lazy { android.util.AtomicFile(File(noBackupFilesDir, "medical_regression_last.txt")) }
+    private var regressionDialog: AlertDialog? = null
     private var modelLoadJob: Job? = null
     private lateinit var llDownloading: LinearLayout
     private lateinit var tvDownloadProgress: TextView
@@ -1149,6 +1155,8 @@ class MainActivity : FragmentActivity() {
             menu.add(0, MENU_MEDICAL_LIBRARY, 2, "Medical library")
             menu.add(0, MENU_COPY, 5, "Copy last answer")
             menu.add(0, MENU_EXPORT, 6, "Save chat history (.txt)")
+            menu.add(0, MENU_REGRESSION, 7, "Run regression tests")
+            if (lastRegressionReport != null || regressionReportFile.baseFile.exists()) menu.add(0, MENU_REGRESSION_SAVE, 8, "Save last test report")
             menu.add(0, MENU_DIAGNOSTICS, 3, "Diagnostics")
             contextSettingsModel()?.let { menu.add(0, MENU_TEXT_CONTEXT, 4, "Text context window") }
             setOnMenuItemClickListener { item ->
@@ -1158,6 +1166,8 @@ class MainActivity : FragmentActivity() {
                     MENU_MEDICAL_LIBRARY -> showMedicalLibrary()
                     MENU_COPY -> copyLastMedicalAnswer()
                     MENU_EXPORT -> exportMedicalConversation()
+                    MENU_REGRESSION -> confirmRegression()
+                    MENU_REGRESSION_SAVE -> saveRegressionReport()
                     MENU_DIAGNOSTICS -> btnDiagnostics.performClick()
                     MENU_TEXT_CONTEXT -> showTextContextSettings()
                     else -> return@setOnMenuItemClickListener false
@@ -1182,7 +1192,7 @@ class MainActivity : FragmentActivity() {
             return
         }
         val choices = PerformanceTuning.contextChoices()
-        val labels = arrayOf("Auto (1024 / 2048)", "1024 tokens", "2048 tokens", "4096 tokens (experimental)", "8192 tokens (experimental)")
+        val labels = arrayOf("Auto (1024 / 2048)", "1024 tokens", "2048 tokens", "4096 tokens (experimental)", "8192 tokens (default for new text models)")
         val saved = PerformanceTuning.sanitizeContextChoice(AppPreferences.getTextContext(this, model.id))
         var selected = choices.indexOf(saved).coerceAtLeast(0)
         val active = InferenceBridge.activeModelId == model.id && hasLoadedModel()
@@ -1442,84 +1452,232 @@ class MainActivity : FragmentActivity() {
         showLoadingIndicator()
         refreshSendButtonState()
         modelScope.launch {
+            val result = executeMedicalQuestion(question, previous, questionStarted, progress={ updateMedicalProgress(it) })
+            runOnUiThread {
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                isGenerating = false
+                removeLoadingIndicatorOnMainThread()
+                medicalState = if (medicalStopRequested) null else result.state
+                val full = result.fullText()
+                medicalChatHistory.response(full, Instant.now().toString(), SystemClock.elapsedRealtime() - questionStarted)
+                messages.add(Message(result.answer, MessageType.ASSISTANT, evidence = result.evidence, diagnostics = result.diagnostics, actions = result.actions))
+                adapter.notifyItemInserted(messages.lastIndex)
+                trimUiTranscriptForMemory()
+                refreshSendButtonState()
+                requestChatBottomScroll(force = true)
+            }
+        }
+    }
+
+    private data class MedicalResult(val answer: String, val evidence: String?, val actions: List<String>,
+        val state: MedicalConversation.State?, val diagnostics: String, val inferenceStatus: String) {
+        fun fullText() = answer + (evidence?.let { "\n\n--- Source evidence ---\n$it" } ?: "") + "\n\n--- Performance ---\n$diagnostics"
+    }
+
+    // Shared production path: automated tests use the exact same routing and inference as Send.
+    private suspend fun executeMedicalQuestion(question: String, previous: MedicalConversation.State?, questionStarted: Long, captureModelOutput: Boolean = false, progress:(String)->Unit = {}): MedicalResult {
             var nextState: MedicalConversation.State? = null
             var evidence: String? = null
             var actions: List<String> = emptyList()
             var retrievalMs = 0L
             var inferenceMs = 0L
             var validationMs = 0L
+            var confidence = "Evidence confidence: native source retrieval; not scored (retrieval is not clinical verification)."
+            var confidenceDetails = confidence
             var inferenceStatus = "Not needed (native retrieval)"
             val profiles = mutableListOf<InferenceBridge.MedicalProfile>()
+            val modelOutputs = mutableListOf<String>()
             val answer = try {
+                progress("Consulting the local medical library…")
                 val lookupStarted = SystemClock.elapsedRealtime()
                 var reply = medicalLibrary.answer(question, previous)
                 retrievalMs = SystemClock.elapsedRealtime() - lookupStarted
-                // Bounded tool plan: two further exact local topics at most. Invalid model output cannot execute a tool.
-                if (reply.tools.isNotEmpty() && InferenceBridge.isLoaded() && !medicalStopRequested) {
-                    val prompt = MedicalAgent.toolPrompt(question,reply.tools,InferenceBridge.contextWindowTokens)
-                    if (prompt != null) {
-                        val started=SystemClock.elapsedRealtime()
-                        val raw=InferenceBridge.generateText(listOf("user" to prompt),enableThinking=false,maxTokens=48).getOrNull()
-                        inferenceMs += SystemClock.elapsedRealtime()-started
-                        InferenceBridge.lastMedicalProfile?.let{profiles.add(it)}
-                        val checkStarted=SystemClock.elapsedRealtime()
-                        val chosen=MedicalAgent.toolSelection(raw,reply.tools)
-                        validationMs += SystemClock.elapsedRealtime()-checkStarted
-                        if(chosen.isNotEmpty() && !medicalStopRequested) {
-                            val fetchStarted=SystemClock.elapsedRealtime()
-                            val sources=chosen.map{medicalLibrary.answer(it,null)}
-                            retrievalMs += SystemClock.elapsedRealtime()-fetchStarted
-                            reply=MedicalAgent.combine(sources)
-                            inferenceStatus="Validated tool plan (${chosen.size} additional lookups)"
-                        } else inferenceStatus="Rejected/failed tool plan; choose a topic"
+                // AI-first educational response: one pass when sufficient; up to three passes with read-only lookups.
+                var accepted: String? = null
+                var retained = MedicalIntelligence.merge(emptyList(),reply.excerpts)
+                val evidenceParts = mutableListOf(reply.text)
+                val trace = mutableListOf<String>()
+                val eligible = MedicalIntelligence.eligible(question,reply,previous)
+                if (eligible && InferenceBridge.isLoaded() && !medicalStopRequested) {
+                    if (reply.tools.isNotEmpty()) {
+                        val t = SystemClock.elapsedRealtime()
+                        val initial = reply.tools.take(3).map { medicalLibrary.retrieveTopic(question,it) }
+                        initial.forEach { evidenceParts.add(it.text); retained = MedicalIntelligence.merge(retained,it.excerpts) }
+                        retrievalMs += SystemClock.elapsedRealtime()-t
+                        trace.add("Initial independent topic retrieval: ${reply.tools.take(3).joinToString()}")
+                        val combined = MedicalAgent.combine(initial)
+                        reply = combined.copy(tools=reply.tools,actions=(reply.actions+combined.actions).distinct().take(6))
                     }
-                }
-                actions=reply.actions
-                var concise = reply.summary ?: reply.text
-                val candidates = MedicalEvidence.useful(reply.excerpts)
-                // Only non-direct questions with multiple substantive choices need inference.
-                // Qwen selects validated source statements; it does not rewrite clinical facts.
-                if (!reply.direct && candidates.size > 1 && InferenceBridge.isLoaded() && !medicalStopRequested) {
-                    val packet = MedicalEvidence.selectionPrompt(question, candidates, InferenceBridge.contextWindowTokens)
-                    if (packet != null) {
-                        val inferenceStarted = SystemClock.elapsedRealtime()
-                        val raw = InferenceBridge.generateText(listOf("user" to packet.first), enableThinking = false, maxTokens = 32).getOrNull()
-                        inferenceMs += SystemClock.elapsedRealtime() - inferenceStarted
-                        InferenceBridge.lastMedicalProfile?.let{profiles.add(it)}
-                        val checkStarted = SystemClock.elapsedRealtime()
-                        val selected = raw?.let { MedicalEvidence.selection(it, packet.second) }.orEmpty()
-                        validationMs += SystemClock.elapsedRealtime() - checkStarted
-                        // Keep deterministic answer as the fallback. Model selection cannot suppress safety guidance.
-                        if (selected.isNotEmpty()) {
-                            concise = "**${reply.topic ?: reply.title}**\n\n" + MedicalEvidence.focusedText(selected)
-                            inferenceStatus = "Validated evidence selection"
-                        } else inferenceStatus = "Rejected/failed model selection; deterministic fallback"
-                    } else inferenceStatus = "Evidence exceeds safe prompt budget; deterministic fallback"
-                } else if (!reply.direct && !InferenceBridge.isLoaded()) inferenceStatus = "No loaded model; deterministic fallback"
+                    if (previous?.educationalContext == true && MedicalIntelligence.followup(question)) {
+                        retained=MedicalIntelligence.merge(retained,previous.records.take(12))
+                    }
+                    val outcome=MedicalIntelligence.run(question,previous,reply,retained,InferenceBridge.contextWindowTokens,
+                        stopped={medicalStopRequested},
+                        generate={ request,round ->
+                            progress(if(request.reviewing) "Reviewing medical claims against evidence…" else if(request.thinking) "Reasoning over medical evidence…" else "Preparing a cited explanation…")
+                            val t=SystemClock.elapsedRealtime()
+                            val raw=InferenceBridge.generateText(listOf("user" to request.prompt),enableThinking=request.thinking,maxTokens=request.maxTokens).getOrNull()
+                            inferenceMs+=SystemClock.elapsedRealtime()-t
+                            InferenceBridge.lastMedicalProfile?.let{profiles.add(it)}
+                            if(captureModelOutput)modelOutputs.add("Agent pass ${round+1}; review=${request.reviewing}; thinking=${request.thinking}; supplied IDs=${request.packet.sources.map{it.id}}; final output: ${MedicalIntelligence.finalText(raw).take(5000)}")
+                            raw
+                        },fetch={ lookup,offered ->
+                            progress("Looking up additional medical evidence…")
+                            val fetch=SystemClock.elapsedRealtime()
+                            val result=medicalLibrary.agentLookup(lookup,offered)
+                            retrievalMs+=SystemClock.elapsedRealtime()-fetch
+                            result
+                        },verify=true)
+                    retained=outcome.records
+                    confidence=if(outcome.accepted!=null) outcome.assessment?.summary() ?: "Evidence confidence: no completed claim review; not scored." else "Evidence confidence: conversational draft not accepted; displaying available local references (not scored)."
+                    confidenceDetails=if(outcome.accepted!=null) outcome.assessment?.details() ?: confidence else confidence + (outcome.assessment?.let{"\nRejected draft diagnostics:\n${it.details()}"} ?: "")
+                    accepted=outcome.accepted
+                    inferenceStatus=outcome.status
+                    validationMs+=outcome.validationNs/1_000_000
+                    trace.addAll(outcome.trace)
+                    outcome.fetched.forEach{evidenceParts.add(it.text)}
+                    if(accepted!=null)evidenceParts.add("Evidence supplied for final generation:\n"+MedicalEvidence.focusedText(outcome.supplied))
+                } else if (eligible && !InferenceBridge.isLoaded()) { inferenceStatus="No loaded model; deterministic fallback"; confidence="Evidence confidence: no loaded model; source retrieval only, not scored."; confidenceDetails=confidence }
+                if(trace.isNotEmpty())modelOutputs.add("Agent retrieval trace: ${trace.joinToString(" | ")}")
+                actions=(reply.actions+retained.filter{it.id.startsWith("Section:")}.take(6).map{"section ${it.id.substringAfter(':')}"}).distinct().take(8)
+                val nativeSummary=reply.summary ?: reply.text
+                val fallbackSummary=if(eligible && reply.excerpts.isEmpty() && retained.isNotEmpty()) MedicalEvidence.focusedText(retained.filter{MedicalIntelligence.safeEvidence(it)}.take(3)) else nativeSummary
+                val concise=if(accepted!=null) ("$accepted\n\nAI educational explanation; check against original sources." + (if(retained.any{it.id.startsWith("Interaction:")}) "\n\nInteraction evidence is category-matched; dependency logic and brand exceptions are not clinically validated. Not a completed interaction screen." else "") + (if(retained.any{it.id.startsWith("IV:")}) "\n\nExperimental observations only; not an administration recommendation. Reported differences do not establish causation." else "")) else if(eligible && InferenceBridge.isLoaded()) "A supported conversational explanation could not be generated. Here is the retrieved reference information.\n\n$fallbackSummary" else nativeSummary
+                if(accepted!=null || evidenceParts.size>1) evidence=evidenceParts.distinct().joinToString("\n\n---\n\n")
+                if(eligible && retained.isNotEmpty())reply=reply.copy(excerpts=retained,topic=reply.topic ?: previous?.takeIf{MedicalIntelligence.followup(question)}?.topic ?: retained.first().sourceLabel?.substringBefore(" — ") ?: question.take(180))
                 if (medicalStopRequested) { actions=emptyList(); "Stopped. No partial answer shown." } else {
-                    if (reply.topic != null && reply.excerpts.isNotEmpty()) nextState = MedicalConversation.State(reply.topic, question, reply.excerpts)
+                    if (reply.topic != null && reply.excerpts.isNotEmpty()) nextState = MedicalConversation.State(reply.topic, question, reply.excerpts, if(MedicalIntelligence.followup(question) && previous?.educationalContext==false) false else MedicalIntelligence.educational(question) && reply.excerpts.none{it.id.startsWith("IV:")})
                     else if (reply.title == "Which study?") nextState = previous
-                    else if (reply.followup != null && reply.excerpts.isNotEmpty()) nextState = MedicalConversation.State(reply.followup,question,reply.excerpts)
-                    if (concise != reply.text) evidence = reply.text
-                    "## ${reply.title}\n\n$concise"
+                    else if (reply.followup != null && reply.excerpts.isNotEmpty()) nextState = MedicalConversation.State(reply.followup,question,reply.excerpts,MedicalSynthesis.educational(question))
+                    nextState = nextState?.let { it.copy(turns=MedicalIntelligence.nextTurns(previous,question,it.topic,accepted ?: concise)) }
+                    if (evidence == null && concise != reply.text) evidence = reply.text
+                    (if(accepted!=null) concise else "## ${reply.title}\n\n$concise") + "\n\n$confidence"
                 }
             } catch (e: kotlinx.coroutines.CancellationException) { throw e }
-            catch (e: Exception) { "Medical retrieval failed. No model-memory answer was generated. ${e.message ?: "Unknown error"}" }
+            catch (e: Exception) { "Medical retrieval failed. No model-memory answer was generated. ${e.message ?: "Unknown error"}\n\nEvidence confidence: unavailable." }
             val tokenStats = profiles.mapIndexed { i, p -> "\nPass ${i+1}: TTFT ${p.ttftMs} ms; prompt ${p.promptTokens} tokens; output ${p.generatedTokens} tokens; prefill ${p.prefillSpeed} tok/s; decode ${p.decodingSpeed} tok/s" }.joinToString("")
-            val diagnostics = "Retrieval and evidence processing: $retrievalMs ms\nInference: $inferenceMs ms ($inferenceStatus)\nSelection validation: $validationMs ms\nEnd-to-end: ${SystemClock.elapsedRealtime() - questionStarted} ms\nRequested compute: ${InferenceBridge.requestedComputeUnit ?: "Not requested"}; configured context: ${if (InferenceBridge.isLoaded()) InferenceBridge.contextWindowTokens else "N/A"}\nTimings are wall-clock measurements; actual per-backend utilization is not measured.$tokenStats"
+            val diagnostics = "$confidenceDetails\n\nRetrieval and evidence processing: $retrievalMs ms\nInference: $inferenceMs ms ($inferenceStatus)\nSelection validation: $validationMs ms\nEnd-to-end: ${SystemClock.elapsedRealtime() - questionStarted} ms\nRequested compute: ${InferenceBridge.requestedComputeUnit ?: "Not requested"}; configured context: ${if (InferenceBridge.isLoaded()) InferenceBridge.contextWindowTokens else "N/A"}\nTimings are wall-clock measurements; actual per-backend utilization is not measured.$tokenStats" + modelOutputs.joinToString("") { "\n$it" }
+            return MedicalResult(answer, evidence, actions, nextState, diagnostics, inferenceStatus)
+    }
+
+    private fun confirmRegression() {
+        if (isGenerating || medicalImporting || medicalExporting || modelLoadJob?.isActive == true || InferenceBridge.isBusy()) return
+        AlertDialog.Builder(this).setTitle("Run medical regression tests")
+            .setMessage("Runs the built-in synthetic questions against the installed library in a separate conversation. Includes model checks if a model is loaded. No patient data or network access. Your current chat is retained.")
+            .setPositiveButton("Full suite") { _, _ -> runRegression(false) }
+            .setNeutralButton("Quick suite") { _, _ -> runRegression(true) }
+            .setNegativeButton("Cancel", null).show()
+    }
+
+    private fun runRegression(quick:Boolean) {
+        if (isGenerating || medicalImporting || medicalExporting || modelLoadJob?.isActive == true || InferenceBridge.isBusy()) return
+        isGenerating = true
+        medicalStopRequested = false
+        refreshSendButtonState()
+        val loaded = InferenceBridge.isLoaded()
+        val installed = medicalLibrary.installed().toSet()
+        val model = InferenceBridge.activeModelName ?: InferenceBridge.activeModelId ?: "No loaded model"
+        val compute = InferenceBridge.requestedComputeUnit ?: "Not requested"
+        val context = if (loaded) InferenceBridge.contextWindowTokens else null
+        val build = packageManager.getPackageInfo(packageName, 0).versionName ?: "unknown"
+        val cases = MedicalRegression.selected(quick)
+        val dialog = AlertDialog.Builder(this).setTitle("Medical regression tests")
+            .setMessage("Preparing ${cases.size + 1} checks…")
+            .setCancelable(false)
+            .setNegativeButton("Stop", null).create()
+        regressionDialog = dialog
+        dialog.show()
+        dialog.getButton(DialogInterface.BUTTON_NEGATIVE).setOnClickListener {
+            medicalStopRequested = true
+            dialog.setMessage("Stopping after the active operation…")
+            dialog.getButton(DialogInterface.BUTTON_NEGATIVE).isEnabled = false
+            modelScope.launch { InferenceBridge.stopActiveStream() }
+        }
+        modelScope.launch {
+            val started = SystemClock.elapsedRealtime()
+            val results = mutableListOf<MedicalRegression.Result>()
+            var state: MedicalConversation.State? = null
+            var lastGroup: String? = null
+            var groupBlocked = false
+            try {
+                for ((index, test) in cases.withIndex()) {
+                    if (medicalStopRequested) break
+                    runOnUiThread { if (!isFinishing && !isDestroyed && !medicalStopRequested) dialog.setMessage("${index + 1}/${cases.size + 1}: ${test.id}") }
+                    if (test.group != lastGroup) { state = null; groupBlocked = false; lastGroup = test.group }
+                    if (!installed.containsAll(test.requires) || groupBlocked || (test.needsModel && !loaded)) {
+                        results.add(MedicalRegression.Result(test.id, test.question, "SKIP", "Missing required library/model or prerequisite failed", 0, ""))
+                        groupBlocked = true
+                        continue
+                    }
+                    val t = SystemClock.elapsedRealtime()
+                    val result = executeMedicalQuestion(test.question, state, t, captureModelOutput = true)
+                    val elapsed = SystemClock.elapsedRealtime() - t
+                    if (medicalStopRequested) {
+                        results.add(MedicalRegression.Result(test.id, test.question, "CANCELLED", "Stopped by user", elapsed, result.fullText()))
+                        break
+                    }
+                    val assessment = MedicalRegression.assess(test, result.answer, result.evidence.orEmpty(), result.inferenceStatus)
+                    results.add(MedicalRegression.Result(test.id, test.question, assessment.first, assessment.second, elapsed, result.fullText()))
+                    state = result.state
+                    if (assessment.first == "FAIL" && state == null) groupBlocked = true
+                }
+                if (!medicalStopRequested) {
+                    runOnUiThread { if (!isFinishing && !isDestroyed) dialog.setMessage("${cases.size + 1}/${cases.size + 1}: model evidence-selection probe") }
+                    if (!loaded) results.add(MedicalRegression.Result("MODEL-01", MedicalRegression.probeQuestion, "SKIP", "Load a model to test inference", 0, ""))
+                    else {
+                        val packet = MedicalRegression.probe(context ?: 0)
+                        val t = SystemClock.elapsedRealtime()
+                        val raw = if (packet == null) null else InferenceBridge.generateText(listOf("user" to packet.first), enableThinking=false, maxTokens=32).getOrNull()
+                        val elapsed = SystemClock.elapsedRealtime() - t
+                        val selected = if (packet == null || raw == null) emptyList() else MedicalEvidence.selection(raw, packet.second)
+                        val ok = selected.map { it.id } == listOf("SYNTHETIC:2")
+                        val profile = InferenceBridge.lastMedicalProfile
+                        val detail = "Raw output: ${raw ?: "No valid output"}\nSelected IDs: ${selected.map { it.id }}\nProfile: ${profile ?: "Unavailable"}"
+                        results.add(MedicalRegression.Result("MODEL-01", MedicalRegression.probeQuestion, if (medicalStopRequested) "CANCELLED" else if (ok) "PASS" else "FAIL", "Expected exactly SYNTHETIC:2; selection probe, not clinical reasoning validation", elapsed, detail))
+                    }
+                }
+            } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+            catch (e: Exception) { results.add(MedicalRegression.Result("RUNNER", "", "FAIL", e.message ?: "Unexpected runner error", 0, "")) }
+            val report = MedicalRegression.report(build, Instant.now().toString(), model, compute, context, installed, results, SystemClock.elapsedRealtime()-started, medicalStopRequested, cases.size+1, if(quick) "Quick" else "Full")
+            val persisted = runCatching {
+                val output = regressionReportFile.startWrite()
+                try { output.write(report.toByteArray(Charsets.UTF_8)); regressionReportFile.finishWrite(output) }
+                catch (e: Exception) { regressionReportFile.failWrite(output); throw e }
+            }.isSuccess
             runOnUiThread {
                 if (isFinishing || isDestroyed) return@runOnUiThread
+                lastRegressionReport = report
+                regressionDialog = null
+                dialog.dismiss()
                 isGenerating = false
-                removeLoadingIndicatorOnMainThread()
-                medicalState = if (medicalStopRequested) null else nextState
-                val full = answer + (evidence?.let { "\n\n--- Source evidence ---\n$it" } ?: "") + "\n\n--- Performance ---\n$diagnostics"
-                medicalChatHistory.response(full, Instant.now().toString(), SystemClock.elapsedRealtime() - questionStarted)
-                messages.add(Message(answer, MessageType.ASSISTANT, evidence = evidence, diagnostics = diagnostics, actions = actions))
-                adapter.notifyItemInserted(messages.lastIndex)
-                trimUiTranscriptForMemory()
                 refreshSendButtonState()
-                requestChatBottomScroll(force = true)
+                val summary = MedicalRegression.counts(results)
+                AlertDialog.Builder(this@MainActivity).setTitle("Regression report ready")
+                    .setMessage(summary + "\n\nSave one text file. Review the source excerpts before sharing." + if (persisted) "\nA private copy is retained for later export." else "\nPrivate copy could not be saved; export before closing the app.")
+                    .setPositiveButton("Save report") { _, _ -> saveRegressionReport() }
+                    .setNegativeButton("Later", null).show()
             }
+        }
+    }
+
+    private fun saveRegressionReport() {
+        if (isGenerating || medicalImporting || medicalExporting) return
+        val report = lastRegressionReport ?: runCatching { regressionReportFile.readFully().toString(Charsets.UTF_8) }.getOrNull() ?: return
+        val stamp = LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss", Locale.US))
+        pendingExport = PendingExport(report, false, regression = true)
+        medicalExporting = true
+        refreshSendButtonState()
+        try {
+            startActivityForResult(Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+                addCategory(Intent.CATEGORY_OPENABLE)
+                type = "text/plain"
+                putExtra(Intent.EXTRA_TITLE, "geniex-medical-regression-$stamp.txt")
+            }, REQUEST_MEDICAL_EXPORT)
+        } catch (e: Exception) {
+            pendingExport = null
+            medicalExporting = false
+            refreshSendButtonState()
+            Toast.makeText(this, "Cannot open save picker. Test report retained.", Toast.LENGTH_LONG).show()
         }
     }
 
@@ -1788,7 +1946,7 @@ class MainActivity : FragmentActivity() {
                     if (ok && export.clearAfterSave) clearMedicalHistory()
                     refreshSendButtonState()
                     Toast.makeText(this@MainActivity,
-                        if (!ok) "Save failed. Chat retained." else if (export.clearAfterSave) "Chat saved and cleared" else "Chat history saved",
+                        if (export.regression) { if (ok) "Test report saved" else "Save failed. Test report retained." } else if (!ok) "Save failed. Chat retained." else if (export.clearAfterSave) "Chat saved and cleared" else "Chat history saved",
                         Toast.LENGTH_LONG).show()
                 }
             }
@@ -1850,10 +2008,20 @@ class MainActivity : FragmentActivity() {
         runOnUiThread {
             if (loadingMessageIndex >= 0) return@runOnUiThread
             chatAutoFollowEnabled = true
-            messages.add(Message("", MessageType.LOADING))
+            messages.add(Message("Consulting the local medical library…", MessageType.LOADING))
             loadingMessageIndex = messages.size - 1
             adapter.notifyItemInserted(loadingMessageIndex)
             requestChatBottomScroll(force = true)
+        }
+    }
+
+    private fun updateMedicalProgress(status:String) {
+        runOnUiThread {
+            val idx=loadingMessageIndex
+            if(!isFinishing && !isDestroyed && idx in messages.indices && messages[idx].type==MessageType.LOADING && messages[idx].content!=status){
+                messages[idx]=messages[idx].copy(content=status)
+                adapter.notifyItemChanged(idx)
+            }
         }
     }
 
@@ -1873,6 +2041,7 @@ class MainActivity : FragmentActivity() {
     override fun onDestroy() {
         // Model downloads belong to the foreground service and intentionally
         // outlive this Activity. Only model-loading/inference work is cancelled.
+        regressionDialog?.dismiss()
         modelLoadJob?.cancel()
         modelScope.cancel()
         super.onDestroy()
@@ -1884,6 +2053,8 @@ class MainActivity : FragmentActivity() {
         private const val MENU_MEDICAL_LIBRARY = 4106
         private const val MENU_COPY = 4107
         private const val MENU_EXPORT = 4108
+        private const val MENU_REGRESSION = 4109
+        private const val MENU_REGRESSION_SAVE = 4110
         private const val REQUEST_MODEL_MANAGEMENT = 3002
         private const val MENU_MANAGE_MODELS = 4101
         private const val MENU_DIAGNOSTICS = 4103

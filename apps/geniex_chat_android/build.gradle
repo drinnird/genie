@@ -14,8 +14,8 @@ android {
         applicationId 'com.geniex.demo'
         minSdk 31
         targetSdk 34
-        versionCode 1
-        versionName '2.0-alpha'
+        versionCode 2
+        versionName '4.0-alpha'
         testInstrumentationRunner 'androidx.test.runner.AndroidJUnitRunner'
     }
 

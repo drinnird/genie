@@ -1,0 +1,95 @@
+Created /tmp/tmp.laZAA7cvud/medical_library_v1/medical-knowledge.db documents 8 latent dimensions 0
+PASS IV batch lookup
+PASS IV original facts
+PASS Ross follow-up
+PASS Ross chemical stability preserved
+PASS Comparison numerical and chemical fidelity
+PASS Monograph ranking
+PASS Medication monitoring follow-up
+PASS Toxicology exact link routing
+PASS Unresolved toxicology safe fallback
+PASS Phrase relevance ranking
+PASS Substantive disease evidence
+PASS Implicit calculator intent
+PASS Calculator alias
+PASS Exact multi-topic tool candidates
+PASS Valid tool plan
+PASS Reject unlisted tool
+PASS Reject duplicate tool
+PASS Punctuation-sensitive numeric comparison
+PASS FTS discovery
+PASS Indexed evidence reloaded from authoritative library
+PASS Exact link graph discovery
+PASS Bibliography excluded
+PASS Toxicology clinical sections ranked
+PASS Cited synthesis
+PASS Reject unsafe numeric prose
+PASS Reject unknown and missing citations
+PASS High-risk synthesis blocked
+PASS Rephrasing retains source context
+PASS Latent similarity
+PASS Rephrasing cannot bypass high-risk context
+PASS Agent multi-topic packet includes both sources
+PASS Adaptive thinking on complex request
+PASS Two validated local searches
+PASS Reject arbitrary tool
+PASS Reject repeated tool
+PASS Enforce round budget
+PASS Block high-risk tool query
+PASS Reject path access
+PASS Thinking block handling
+PASS Agent searches actual library
+PASS Reject unoffered section
+PASS Read offered section
+PASS Agent protects risky follow-up
+PASS Educational intent vs clinical instruction
+PASS No answer without evidence on final round
+PASS Production agent loop: two retrieval rounds then cited answer
+PASS Bounded answer repair
+PASS Cancelled agent does not generate or retrieve
+PASS Reject disconnected cited prose
+PASS Preserve short missing-data statements
+PASS Research interpretation can use resolved IV source
+PASS Reject unoffered IV study
+PASS Read offered IV study
+PASS Exact study lookup avoids inference
+PASS General monitoring vs patient-specific decisions
+PASS Abbreviation expansion for retrieval
+PASS Multi-facet query decomposition
+PASS Claim review valid citation and verbatim quote
+PASS Reject fabricated evidence quote
+PASS Contradiction blocks draft
+PASS Reject wrong-source review
+PASS Reject duplicate claim verdict
+PASS Require review of every sentence
+PASS Flag uncertain draft without false pass
+PASS Dedicated review prompt
+PASS Relevant passage keeps adjacent qualifier
+PASS Production review loop accepts supported draft
+PASS Bounded review repair path
+PASS Persistently unsupported draft falls back
+PASS Quick and full device suite selection
+PASS Deterministic missing-data contradiction overrides self-review
+PASS Population-aware source labeling
+PASS Cellular-depth follow-up recognized
+Alpha 4 repository tests passed
+MedicalEvidence policy tests passed
+MedicalChatHistory tests passed
+Medical regression suite tests passed
+..
+----------------------------------------------------------------------
+Ran 2 tests in 0.022s
+
+OK
+Created /tmp/tmpy5x6qgr2/medical_library_v1/medical-knowledge.db documents 8 latent dimensions 0
+.
+----------------------------------------------------------------------
+Ran 1 test in 1.442s
+
+OK
+Created /tmp/tmpy5x6qgr2/medical_library_v1/latent.db documents 8 latent dimensions 7
+
+Context policy:
+PASS: all context selection, low-memory fallback, invalid input, and response-budget assertions
+
+Android XML parse passed. Android APK build unavailable; no on-device or model execution tests performed.
