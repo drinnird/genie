@@ -24,4 +24,9 @@
         android:textColor="@color/font_black"
         android:textIsSelectable="true"
         android:textSize="16sp" />
+    <LinearLayout android:id="@+id/ll_source_actions" android:orientation="vertical" android:layout_width="match_parent" android:layout_height="wrap_content" android:visibility="gone" />
+    <Button android:id="@+id/btn_evidence" android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="Show source evidence" android:visibility="gone" />
+    <TextView android:id="@+id/tv_evidence" android:layout_width="match_parent" android:layout_height="wrap_content" android:textIsSelectable="true" android:textColor="@color/font_black" android:padding="12dp" android:visibility="gone" />
+    <Button android:id="@+id/btn_metrics" android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="Performance" android:visibility="gone" />
+    <TextView android:id="@+id/tv_metrics" android:layout_width="match_parent" android:layout_height="wrap_content" android:textIsSelectable="true" android:textColor="@color/font_black" android:padding="8dp" android:visibility="gone" />
 </LinearLayout>

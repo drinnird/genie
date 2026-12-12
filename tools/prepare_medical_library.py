@@ -4,6 +4,7 @@ No network, no clinical text in console. Stop all database writers before runnin
 """
 import argparse, json, pathlib, shutil, sqlite3, subprocess, tempfile, os
 from html.parser import HTMLParser
+from contextlib import closing
 
 FILES = ('calc-plain.db','drugid-plain.db','interact-plain.db','trissels-iv-plain.db')
 class Plain(HTMLParser):
@@ -36,12 +37,14 @@ def snapshot(src,dst):
         for suffix in ('','-wal'):
             p=pathlib.Path(str(src)+suffix)
             if p.is_file(): shutil.copy2(p,pathlib.Path(str(tmp)+suffix))
-        with sqlite3.connect(tmp.as_uri()+'?mode=ro',uri=True) as a, sqlite3.connect(dst) as b:
+        # sqlite3.Connection.__exit__ commits/rolls back but does not close.
+        # Close both handles before Windows removes the temporary directory.
+        with closing(sqlite3.connect(tmp.as_uri()+'?mode=ro',uri=True)) as a, closing(sqlite3.connect(dst)) as b:
             a.backup(b); b.execute('PRAGMA journal_mode=DELETE'); b.commit()
             if b.execute('PRAGMA quick_check').fetchone()[0]!='ok': raise RuntimeError(f'Integrity check failed: {src.name}')
 def convert(export,dst):
     counts={'seen':0,'included':0,'deleted':0,'inactive':0,'empty':0,'sections':0}
-    with sqlite3.connect(dst) as db:
+    with closing(sqlite3.connect(dst)) as db:
         db.executescript('''CREATE TABLE library_document(id INTEGER PRIMARY KEY, source_key TEXT NOT NULL UNIQUE, dataset TEXT NOT NULL, dataset_title TEXT, title TEXT NOT NULL, global_id TEXT, modified TEXT);
         CREATE TABLE library_section(id INTEGER PRIMARY KEY, doc_id INTEGER NOT NULL REFERENCES library_document(id), label TEXT NOT NULL, tag TEXT, body TEXT NOT NULL, raw_html TEXT NOT NULL);
         CREATE INDEX library_title ON library_document(title COLLATE NOCASE);
@@ -106,5 +109,9 @@ def main():
         if not list(stage.glob('*.db')): raise RuntimeError('No database prepared')
         stage.rename(out); print('Copy the .db files from',out,'to your phone. Keep them local.')
     finally:
-        if stage.exists(): shutil.rmtree(stage)
+        if stage.exists():
+            try:
+                shutil.rmtree(stage)
+            except OSError as exc:
+                print(f'Warning: temporary staging directory could not be removed: {stage} ({exc})', flush=True)
 if __name__=='__main__': main()

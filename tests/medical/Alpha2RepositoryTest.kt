@@ -1,0 +1,37 @@
+package com.geniex.demo.medical
+import android.content.Context
+import java.io.File
+fun main(args:Array<String>){
+    val library=MedicalLibrary(Context(File(args[0])))
+    fun assertThat(value:Boolean,message:String){check(value){message};println("PASS $message")}
+    val iv=library.answer("Y-site compatibility of Vancomycin hydrochloride and Cefepime hydrochloride")
+    assertThat(iv.summary?.contains("2 matching result records")==true,"IV batch lookup")
+    assertThat(iv.text.contains("40 mg/mL") && iv.text.contains("Not assessed in this study"),"IV original facts")
+    val state=MedicalConversation.State(iv.topic!!,"test",iv.excerpts)
+    val ross=library.answer("Why did the Ross study find incompatibility?",state)
+    assertThat(ross.title.contains("7346233") && ross.summary?.contains("excessive subvisible particles")==true,"Ross follow-up")
+    assertThat(ross.summary?.contains("Not assessed in this study")==true,"Ross chemical stability preserved")
+    val compare=library.answer("compare IV records 6286821 7346233")
+    assertThat(compare.text.contains("20 mg/mL → 40 mg/mL") && compare.text.contains("Chemically stable. → Not assessed in this study."),"Comparison numerical and chemical fidelity")
+    val drug=library.answer("What is the mechanism of action of metoprolol?")
+    assertThat(drug.summary?.contains("Synthetic mechanism")==true,"Monograph ranking")
+    val follow=library.answer("What should I monitor for this medication?",MedicalConversation.State(drug.topic!!,"test",drug.excerpts))
+    assertThat(follow.summary?.contains("Synthetic monitoring")==true,"Medication monitoring follow-up")
+    val tox=library.answer("Acetaminophen overdose toxicity")
+    assertThat(tox.text.contains("Synthetic substantive toxicology") && !tox.text.contains("Synthetic routine dosing"),"Toxicology exact link routing")
+    val missing=library.answer("Unlinked Test Drug overdose")
+    assertThat(missing.text.contains("Unresolved toxicology cross-reference") && missing.text.contains("Poison Control"),"Unresolved toxicology safe fallback")
+    val topic=library.answer("Explain heart failure")
+    assertThat(topic.actions.firstOrNull()?.startsWith("Heart failure")==true,"Phrase relevance ranking")
+    val disease=library.answer("Heart failure in adults")
+    assertThat(disease.summary?.contains("Synthetic heart failure overview")==true && disease.excerpts.none{MedicalConversation.metadata(it.heading)},"Substantive disease evidence")
+    assertThat(library.answer("creatinine clearance").title=="Calculator references","Implicit calculator intent")
+    assertThat(library.answer("CrCl").title=="Calculator references","Calculator alias")
+    val plan=library.answer("Explain metoprolol and heart failure in adults")
+    assertThat(plan.tools.size==2,"Exact multi-topic tool candidates")
+    assertThat(MedicalAgent.toolSelection("{\"lookup\":[1,2]}",plan.tools)==plan.tools,"Valid tool plan")
+    assertThat(MedicalAgent.toolSelection("{\"lookup\":[3]}",plan.tools).isEmpty(),"Reject unlisted tool")
+    assertThat(MedicalAgent.toolSelection("{\"lookup\":[1,1]}",plan.tools).isEmpty(),"Reject duplicate tool")
+    assertThat(MedicalEvidence.comparison(mapOf("x" to "1.2 mg"),mapOf("x" to "1-2 mg")).single().contains("different"),"Punctuation-sensitive numeric comparison")
+    println("Alpha 2 repository tests passed")
+}

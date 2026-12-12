@@ -11,23 +11,24 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import com.geniex.demo.medical.MedicalLibrary
 import com.geniex.demo.medical.MedicalEvidence
+import com.geniex.demo.medical.MedicalChatHistory
+import com.geniex.demo.medical.MedicalConversation
+import com.geniex.demo.medical.MedicalAgent
+import java.time.Instant
+import java.time.LocalDateTime
+import java.time.format.DateTimeFormatter
 import android.content.DialogInterface
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
 import android.os.Process
 import android.os.SystemClock
-import android.provider.MediaStore
 import android.util.Log
-import android.view.LayoutInflater
 import android.view.View
 import android.view.inputmethod.InputMethodManager
 import android.widget.AdapterView
 import android.widget.Button
 import android.widget.EditText
-import android.widget.HorizontalScrollView
-import android.widget.ImageButton
-import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.PopupMenu
 import android.widget.ProgressBar
@@ -48,7 +49,6 @@ import com.geniex.demo.databinding.DialogSelectPluginIdBinding
 import com.geniex.demo.listeners.CustomDialogInterface
 import com.geniex.demo.diagnostics.DiagnosticsActivity
 import com.geniex.demo.diagnostics.DiagnosticsLogger
-import com.geniex.demo.documents.DocumentProcessor
 import com.geniex.demo.model.AppPreferences
 import com.geniex.demo.model.ModelCatalog
 import com.geniex.demo.model.ModelDownloadCoordinator
@@ -56,24 +56,16 @@ import com.geniex.demo.model.ModelDownloadService
 import com.geniex.demo.model.ModelPathResolver
 import com.geniex.demo.model.ModelManagementActivity
 import com.geniex.demo.server.InferenceBridge
-import com.geniex.demo.server.LocalApiService
-import com.geniex.demo.server.LocalApiServer
-import com.geniex.demo.server.ServerActivity
 import com.geniex.demo.storage.WorkingDirectoryManager
 import com.geniex.demo.utils.GgufVisionConfig
 import com.geniex.demo.utils.GgufVisionReader
-import com.geniex.demo.utils.ImgUtil
 import com.geniex.demo.utils.inflate
 import com.geniex.sdk.GenieXSdk
 import com.geniex.sdk.LlmWrapper
 import com.geniex.sdk.VlmWrapper
-import com.geniex.sdk.bean.ChatMessage
 import com.geniex.sdk.bean.ComputeUnitValue
 import com.geniex.sdk.bean.LlmCreateInput
-import com.geniex.sdk.bean.LlmStreamResult
 import com.geniex.sdk.bean.ModelConfig
-import com.geniex.sdk.bean.VlmChatMessage
-import com.geniex.sdk.bean.VlmContent
 import com.geniex.sdk.bean.VlmCreateInput
 import com.gyf.immersionbar.ktx.immersionBar
 import kotlinx.coroutines.CoroutineScope
@@ -90,12 +82,14 @@ import java.util.Locale
 class MainActivity : FragmentActivity() {
     private val binding: ActivityMainBinding by inflate()
     private val medicalLibrary by lazy { MedicalLibrary(applicationContext) }
-    private var medicalFollowup: String? = null
+    private var medicalState: MedicalConversation.State? = null
     @Volatile private var medicalImporting = false
     @Volatile private var medicalStopRequested = false
-    private var pendingExport: String? = null
+    private val medicalChatHistory = MedicalChatHistory()
+    private data class PendingExport(val text: String, val clearAfterSave: Boolean)
+    private var pendingExport: PendingExport? = null
+    private var medicalExporting = false
     private var modelLoadJob: Job? = null
-    private var documentJob: Job? = null
     private lateinit var llDownloading: LinearLayout
     private lateinit var tvDownloadProgress: TextView
     private lateinit var pbDownloading: ProgressBar
@@ -107,13 +101,8 @@ class MainActivity : FragmentActivity() {
     private lateinit var etInput: EditText
     private lateinit var btnSend: Button
     private lateinit var btnClearHistory: Button
-    private lateinit var btnAddImage: Button
+    private lateinit var btnSaveHistory: Button
     private lateinit var btnAttachText: Button
-    private lateinit var btnDocumentMode: Button
-    private lateinit var btnClearDocuments: Button
-    private lateinit var llDocuments: LinearLayout
-    private lateinit var tvAttachedDocuments: TextView
-    private lateinit var tvDocumentStatus: TextView
     private lateinit var tvSelectedModel: TextView
     private lateinit var tvSelectedModelStatus: TextView
     private lateinit var tvServerStatusCompact: TextView
@@ -125,8 +114,6 @@ class MainActivity : FragmentActivity() {
 
     private lateinit var adapter: ChatAdapter
 
-    private lateinit var scrollImages: HorizontalScrollView
-    private lateinit var topScrollContainer: LinearLayout
     private lateinit var llLoading: LinearLayout
     private lateinit var vTip: View
 
@@ -134,8 +121,6 @@ class MainActivity : FragmentActivity() {
     private lateinit var vlmWrapper: VlmWrapper
     private val modelScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
-    private val chatList = arrayListOf<ChatMessage>()
-    private val vlmChatList = arrayListOf<VlmChatMessage>()
     private var modelList: List<ModelData> = emptyList()
     private var selectModelId = ""
 
@@ -152,14 +137,8 @@ class MainActivity : FragmentActivity() {
     private var enableThinking = false
     @Volatile private var isGenerating = false
 
-    private val savedImageFiles = mutableListOf<File>()
-    private val selectedDocuments = mutableListOf<DocumentProcessor.DocumentRef>()
-    private var documentLectureMode = true
-    @Volatile private var documentStopRequested = false
     private val messages = arrayListOf<Message>()
     private var loadingMessageIndex: Int = -1
-    private var streamingMessageIndex: Int = -1
-    private var lastStreamUiUpdateMs: Long = 0L
     private var chatAutoFollowEnabled = true
     private var chatUserDragging = false
     private var chatBottomScrollPending = false
@@ -184,7 +163,6 @@ class MainActivity : FragmentActivity() {
         // Build the UI before initializing GenieX. The SDK init callback may
         // complete synchronously, so any callback that touches views must not
         // run before lateinit view fields are assigned.
-        LocalApiServer.stop()
         AppPreferences.consumeResumeServerAfterRestart(this)
         parseModelList()
         initView()
@@ -215,7 +193,12 @@ class MainActivity : FragmentActivity() {
     }
 
     private fun initView() {
-        adapter = ChatAdapter(messages)
+        adapter = ChatAdapter(messages) { command ->
+            if (!isGenerating && !medicalImporting && !medicalExporting && modelLoadJob?.isActive != true) {
+                etInput.setText(command)
+                sendMedicalQuestion()
+            }
+        }
         binding.rvChat.adapter = adapter
         binding.rvChat.addOnScrollListener(
             object : RecyclerView.OnScrollListener() {
@@ -282,13 +265,7 @@ class MainActivity : FragmentActivity() {
         btnUnloadModel = findViewById(R.id.btn_unload_model)
         btnStop = findViewById(R.id.btn_stop)
         etInput = findViewById(R.id.et_input)
-        btnAddImage = findViewById(R.id.btn_add_image)
         btnAttachText = findViewById(R.id.btn_attach_text)
-        btnDocumentMode = findViewById(R.id.btn_document_mode)
-        btnClearDocuments = findViewById(R.id.btn_clear_documents)
-        llDocuments = findViewById(R.id.ll_documents)
-        tvAttachedDocuments = findViewById(R.id.tv_attached_documents)
-        tvDocumentStatus = findViewById(R.id.tv_document_status)
         tvSelectedModel = findViewById(R.id.tv_selected_model)
         tvSelectedModelStatus = findViewById(R.id.tv_selected_model_status)
         tvServerStatusCompact = findViewById(R.id.tv_server_status_compact)
@@ -305,17 +282,14 @@ class MainActivity : FragmentActivity() {
         btnSend = findViewById(R.id.btn_send)
         btnSend.isEnabled = false
         btnAttachText.text = "Medical library"
-        btnAddImage.visibility = View.GONE
         etInput.hint = "Ask a medical question…"
         etInput.doAfterTextChanged { refreshSendButtonState() }
         btnClearHistory = findViewById(R.id.btn_clear_history)
-        scrollImages = findViewById(R.id.scroll_images)
-        topScrollContainer = findViewById(R.id.ll_images_container)
+        btnSaveHistory = findViewById(R.id.btn_save_history)
         llLoading = findViewById(R.id.ll_loading)
         vTip = findViewById<View>(R.id.v_tip)
         // All views used by state refresh helpers must be bound before any
         // refresh method runs. Some of these helpers call each other.
-        refreshDocumentUi()
         syncSelectedModelFromPreferences()
         refreshSelectedModelUi()
         refreshServerStatusUi()
@@ -467,7 +441,6 @@ class MainActivity : FragmentActivity() {
         runOnUiThread {
             if (isFinishing || isDestroyed) return@runOnUiThread
             toast?.let { Toast.makeText(this@MainActivity, it, Toast.LENGTH_SHORT).show() }
-            btnAddImage.visibility = View.GONE
             btnUnloadModel.visibility = View.VISIBLE
             llLoading.visibility = View.INVISIBLE
             btnStop.visibility = if (isGenerating) View.VISIBLE else View.GONE
@@ -482,7 +455,6 @@ class MainActivity : FragmentActivity() {
             vTip.visibility = View.GONE
             Toast.makeText(this@MainActivity, tip, Toast.LENGTH_SHORT).show()
             // change UI
-            btnAddImage.visibility = View.GONE
             btnUnloadModel.visibility = View.GONE
             llLoading.visibility = View.INVISIBLE
             refreshSelectedModelUi()
@@ -505,8 +477,13 @@ class MainActivity : FragmentActivity() {
         runOnUiThread {
             if (isFinishing || isDestroyed) return@runOnUiThread
             val hasText = etInput.text?.isNotBlank() == true
-            btnSend.isEnabled = hasText && !isGenerating && !medicalImporting && modelLoadJob?.isActive != true
-            btnAttachText.isEnabled = !isGenerating && !medicalImporting
+            btnSend.isEnabled = hasText && !isGenerating && !medicalImporting && !medicalExporting && modelLoadJob?.isActive != true
+            btnAttachText.isEnabled = !isGenerating && !medicalImporting && !medicalExporting
+            if (::btnSaveHistory.isInitialized && ::btnClearHistory.isInitialized) {
+                val canManageChat = !isGenerating && !medicalImporting && !medicalExporting
+                btnSaveHistory.isEnabled = canManageChat && medicalChatHistory.hasMessages
+                btnClearHistory.isEnabled = canManageChat
+            }
             btnStop.visibility = if (isGenerating && !medicalImporting) View.VISIBLE else View.GONE
         }
     }
@@ -664,7 +641,6 @@ class MainActivity : FragmentActivity() {
     private fun restartIntoFreshRuntime(
         selectModelData: ModelData,
         computeUnit: String,
-        resumeServerAfterRestart: Boolean? = null,
     ) {
         AppPreferences.setPendingModelLoad(this, selectModelData.id, computeUnit)
         DiagnosticsLogger.checkpoint(
@@ -672,7 +648,6 @@ class MainActivity : FragmentActivity() {
             "model=${selectModelData.modelName} compute=$computeUnit",
         )
         AppPreferences.setResumeServerAfterRestart(this, false)
-        if (LocalApiServer.isRunning()) LocalApiServer.stop()
         Toast.makeText(this, "Restarting the model engine for a clean switch…", Toast.LENGTH_SHORT).show()
         startActivity(
             Intent(this, RuntimeRestartActivity::class.java).apply {
@@ -717,7 +692,7 @@ class MainActivity : FragmentActivity() {
             Toast.makeText(this, "A model operation is already in progress.", Toast.LENGTH_SHORT).show()
             return
         }
-        if (DocumentProcessor.isProcessing() || isGenerating || medicalImporting) {
+        if (isGenerating || medicalImporting) {
             llLoading.visibility = View.INVISIBLE
             vTip.visibility = View.GONE
             Toast.makeText(this, "Finish or stop the current inference before switching compute/model.", Toast.LENGTH_SHORT).show()
@@ -727,14 +702,9 @@ class MainActivity : FragmentActivity() {
         llLoading.visibility = View.VISIBLE
         vTip.visibility = View.VISIBLE
         val switchJob = modelScope.launch {
-            var serverWasRunning = false
             try {
                 val ran = InferenceBridge.tryRunExclusive {
-                    // Once the inference lock is ours, stop the API listener so a
-                    // new request cannot acquire the model while it is being torn down.
-                    serverWasRunning = LocalApiServer.isRunning()
-                    if (serverWasRunning) LocalApiServer.stop()
-
+                    // Hold exclusive ownership while unloading the native wrapper.
                     destroyLoadedModelLocked()
                 }
                 if (!ran) {
@@ -755,12 +725,11 @@ class MainActivity : FragmentActivity() {
                     "next=${selectModelData.modelName} from=${currentCompute.orEmpty()} compute=$requestedCompute",
                 )
                 runOnUiThread {
-                    // Visible chat belongs to the unloaded native conversation.
+                    // Model changes may restart the process; export the chat first.
                     updateUiAfterModelUnload(showToast = false)
                     restartIntoFreshRuntime(
                         selectModelData,
                         requestedCompute,
-                        resumeServerAfterRestart = serverWasRunning,
                     )
                 }
             } catch (error: kotlinx.coroutines.CancellationException) {
@@ -1179,7 +1148,7 @@ class MainActivity : FragmentActivity() {
             }
             menu.add(0, MENU_MEDICAL_LIBRARY, 2, "Medical library")
             menu.add(0, MENU_COPY, 5, "Copy last answer")
-            menu.add(0, MENU_EXPORT, 6, "Export conversation")
+            menu.add(0, MENU_EXPORT, 6, "Save chat history (.txt)")
             menu.add(0, MENU_DIAGNOSTICS, 3, "Diagnostics")
             contextSettingsModel()?.let { menu.add(0, MENU_TEXT_CONTEXT, 4, "Text context window") }
             setOnMenuItemClickListener { item ->
@@ -1208,7 +1177,7 @@ class MainActivity : FragmentActivity() {
 
     private fun showTextContextSettings() {
         val model = contextSettingsModel() ?: return
-        if (modelLoadJob?.isActive == true || isGenerating || medicalImporting || DocumentProcessor.isProcessing()) {
+        if (modelLoadJob?.isActive == true || isGenerating || medicalImporting) {
             Toast.makeText(this, "Finish the current model operation first.", Toast.LENGTH_SHORT).show()
             return
         }
@@ -1262,7 +1231,7 @@ class MainActivity : FragmentActivity() {
             Toast.makeText(this, "model not loaded", Toast.LENGTH_SHORT).show()
             return
         }
-        if (DocumentProcessor.isProcessing() || isGenerating || medicalImporting) {
+        if (isGenerating || medicalImporting) {
             Toast.makeText(this, "Finish or stop the current inference before unloading.", Toast.LENGTH_SHORT).show()
             return
         }
@@ -1334,20 +1303,9 @@ class MainActivity : FragmentActivity() {
             if (hasLoadedModel()) showComputePickerForActiveModel()
         }
 
-        btnAddImage.setOnClickListener { showMedicalLibrary() }
         btnAttachText.setOnClickListener { showMedicalLibrary() }
-        btnDocumentMode.setOnClickListener {
-            documentLectureMode = !documentLectureMode
-            refreshDocumentUi()
-        }
-        btnClearDocuments.setOnClickListener {
-            selectedDocuments.clear()
-            refreshDocumentUi()
-        }
-
-        btnClearHistory.setOnClickListener {
-            if (!isGenerating && !medicalImporting) { medicalFollowup = null; messages.clear(); chatList.clear(); vlmChatList.clear(); reloadRecycleView() }
-        }
+        btnSaveHistory.setOnClickListener { exportMedicalConversation() }
+        btnClearHistory.setOnClickListener { confirmClearMedicalHistory() }
         /*
          * Step 3. download model. ModelDownloadService owns the transfer, so
          * backgrounding or destroying this Activity does not cancel it. Cancel
@@ -1414,7 +1372,7 @@ class MainActivity : FragmentActivity() {
     }
 
     private fun showMedicalLibrary() {
-        if (isGenerating || medicalImporting || modelLoadJob?.isActive == true) return
+        if (isGenerating || medicalImporting || medicalExporting || modelLoadJob?.isActive == true) return
         AlertDialog.Builder(this)
             .setTitle("Offline medical library")
             .setMessage(medicalLibrary.status() + "\n\nImport prepared standalone .db files from your computer. Databases are copied into private app storage. No remote medical search is used.")
@@ -1432,7 +1390,7 @@ class MainActivity : FragmentActivity() {
     }
 
     private fun importMedicalFiles(data: Intent?) {
-        if (isGenerating || medicalImporting || modelLoadJob?.isActive == true) return
+        if (isGenerating || medicalImporting || medicalExporting || modelLoadJob?.isActive == true) return
         val uris = mutableListOf<Uri>()
         data?.clipData?.let { c -> for (i in 0 until c.itemCount) uris.add(c.getItemAt(i).uri) }
         if (uris.isEmpty()) data?.data?.let { uris.add(it) }
@@ -1452,7 +1410,7 @@ class MainActivity : FragmentActivity() {
             } finally {
                 runOnUiThread {
                     medicalImporting = false
-                    medicalFollowup = null
+                    medicalState = null
                     if (!isDestroyed && !isFinishing) {
                         messages.add(Message(results.joinToString("\n") + "\n\n" + medicalLibrary.status(), MessageType.ASSISTANT))
                         reloadRecycleView()
@@ -1464,67 +1422,156 @@ class MainActivity : FragmentActivity() {
     }
 
     private fun sendMedicalQuestion() {
-        if (isGenerating || medicalImporting || modelLoadJob?.isActive == true || InferenceBridge.isBusy()) return
+        if (isGenerating || medicalImporting || medicalExporting || modelLoadJob?.isActive == true || InferenceBridge.isBusy()) return
         val question = etInput.text.toString().trim()
         if (question.isBlank()) return
-        val previous = medicalFollowup
+        val previous = medicalState
         medicalStopRequested = false
         isGenerating = true
         etInput.setText("")
         etInput.clearFocus()
         (getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager).hideSoftInputFromWindow(etInput.windowToken, 0)
+        val questionStarted = SystemClock.elapsedRealtime()
+        medicalChatHistory.question(question, Instant.now().toString(),
+            InferenceBridge.activeModelName ?: InferenceBridge.activeModelId ?: "No loaded model",
+            InferenceBridge.requestedComputeUnit ?: "Not requested",
+            if (InferenceBridge.isLoaded()) InferenceBridge.contextWindowTokens else null)
         messages.add(Message(question, MessageType.USER))
-        reloadRecycleView()
+        adapter.notifyItemInserted(messages.lastIndex)
+        requestChatBottomScroll(force = true)
         showLoadingIndicator()
         refreshSendButtonState()
         modelScope.launch {
-            var followup: String? = null
+            var nextState: MedicalConversation.State? = null
+            var evidence: String? = null
+            var actions: List<String> = emptyList()
+            var retrievalMs = 0L
+            var inferenceMs = 0L
+            var validationMs = 0L
+            var inferenceStatus = "Not needed (native retrieval)"
+            val profiles = mutableListOf<InferenceBridge.MedicalProfile>()
             val answer = try {
-                val reply = medicalLibrary.answer(question, previous)
-                followup = reply.followup
-                // The model is only allowed to select source excerpts. Invalid output is discarded.
-                // No unvalidated model-written medical assertions are displayed.
-                val packet = MedicalEvidence.selectionPrompt(question, reply.excerpts, InferenceBridge.contextWindowTokens)
-                var focus = ""
-                if (!medicalStopRequested && InferenceBridge.isLoaded() && packet != null) {
-                    val selected = InferenceBridge.generateText(listOf("user" to packet.first), enableThinking = false, maxTokens = 48)
-                        .getOrNull()?.let { MedicalEvidence.selection(it, packet.second) }.orEmpty()
-                    if (selected.isNotEmpty()) focus = "\n\n**AI-selected source excerpts (not a clinical conclusion)**\n" + selected.joinToString("\n\n") { "[${it.id}] ${it.heading}\n${it.body}" }
+                val lookupStarted = SystemClock.elapsedRealtime()
+                var reply = medicalLibrary.answer(question, previous)
+                retrievalMs = SystemClock.elapsedRealtime() - lookupStarted
+                // Bounded tool plan: two further exact local topics at most. Invalid model output cannot execute a tool.
+                if (reply.tools.isNotEmpty() && InferenceBridge.isLoaded() && !medicalStopRequested) {
+                    val prompt = MedicalAgent.toolPrompt(question,reply.tools,InferenceBridge.contextWindowTokens)
+                    if (prompt != null) {
+                        val started=SystemClock.elapsedRealtime()
+                        val raw=InferenceBridge.generateText(listOf("user" to prompt),enableThinking=false,maxTokens=48).getOrNull()
+                        inferenceMs += SystemClock.elapsedRealtime()-started
+                        InferenceBridge.lastMedicalProfile?.let{profiles.add(it)}
+                        val checkStarted=SystemClock.elapsedRealtime()
+                        val chosen=MedicalAgent.toolSelection(raw,reply.tools)
+                        validationMs += SystemClock.elapsedRealtime()-checkStarted
+                        if(chosen.isNotEmpty() && !medicalStopRequested) {
+                            val fetchStarted=SystemClock.elapsedRealtime()
+                            val sources=chosen.map{medicalLibrary.answer(it,null)}
+                            retrievalMs += SystemClock.elapsedRealtime()-fetchStarted
+                            reply=MedicalAgent.combine(sources)
+                            inferenceStatus="Validated tool plan (${chosen.size} additional lookups)"
+                        } else inferenceStatus="Rejected/failed tool plan; choose a topic"
+                    }
                 }
-                if (medicalStopRequested) "Stopped. No partial answer shown." else "## ${reply.title}\n\n${reply.text}$focus"
+                actions=reply.actions
+                var concise = reply.summary ?: reply.text
+                val candidates = MedicalEvidence.useful(reply.excerpts)
+                // Only non-direct questions with multiple substantive choices need inference.
+                // Qwen selects validated source statements; it does not rewrite clinical facts.
+                if (!reply.direct && candidates.size > 1 && InferenceBridge.isLoaded() && !medicalStopRequested) {
+                    val packet = MedicalEvidence.selectionPrompt(question, candidates, InferenceBridge.contextWindowTokens)
+                    if (packet != null) {
+                        val inferenceStarted = SystemClock.elapsedRealtime()
+                        val raw = InferenceBridge.generateText(listOf("user" to packet.first), enableThinking = false, maxTokens = 32).getOrNull()
+                        inferenceMs += SystemClock.elapsedRealtime() - inferenceStarted
+                        InferenceBridge.lastMedicalProfile?.let{profiles.add(it)}
+                        val checkStarted = SystemClock.elapsedRealtime()
+                        val selected = raw?.let { MedicalEvidence.selection(it, packet.second) }.orEmpty()
+                        validationMs += SystemClock.elapsedRealtime() - checkStarted
+                        // Keep deterministic answer as the fallback. Model selection cannot suppress safety guidance.
+                        if (selected.isNotEmpty()) {
+                            concise = "**${reply.topic ?: reply.title}**\n\n" + MedicalEvidence.focusedText(selected)
+                            inferenceStatus = "Validated evidence selection"
+                        } else inferenceStatus = "Rejected/failed model selection; deterministic fallback"
+                    } else inferenceStatus = "Evidence exceeds safe prompt budget; deterministic fallback"
+                } else if (!reply.direct && !InferenceBridge.isLoaded()) inferenceStatus = "No loaded model; deterministic fallback"
+                if (medicalStopRequested) { actions=emptyList(); "Stopped. No partial answer shown." } else {
+                    if (reply.topic != null && reply.excerpts.isNotEmpty()) nextState = MedicalConversation.State(reply.topic, question, reply.excerpts)
+                    else if (reply.title == "Which study?") nextState = previous
+                    else if (reply.followup != null && reply.excerpts.isNotEmpty()) nextState = MedicalConversation.State(reply.followup,question,reply.excerpts)
+                    if (concise != reply.text) evidence = reply.text
+                    "## ${reply.title}\n\n$concise"
+                }
             } catch (e: kotlinx.coroutines.CancellationException) { throw e }
             catch (e: Exception) { "Medical retrieval failed. No model-memory answer was generated. ${e.message ?: "Unknown error"}" }
+            val tokenStats = profiles.mapIndexed { i, p -> "\nPass ${i+1}: TTFT ${p.ttftMs} ms; prompt ${p.promptTokens} tokens; output ${p.generatedTokens} tokens; prefill ${p.prefillSpeed} tok/s; decode ${p.decodingSpeed} tok/s" }.joinToString("")
+            val diagnostics = "Retrieval and evidence processing: $retrievalMs ms\nInference: $inferenceMs ms ($inferenceStatus)\nSelection validation: $validationMs ms\nEnd-to-end: ${SystemClock.elapsedRealtime() - questionStarted} ms\nRequested compute: ${InferenceBridge.requestedComputeUnit ?: "Not requested"}; configured context: ${if (InferenceBridge.isLoaded()) InferenceBridge.contextWindowTokens else "N/A"}\nTimings are wall-clock measurements; actual per-backend utilization is not measured.$tokenStats"
             runOnUiThread {
                 if (isFinishing || isDestroyed) return@runOnUiThread
                 isGenerating = false
                 removeLoadingIndicatorOnMainThread()
-                refreshSendButtonState()
-                medicalFollowup = if (medicalStopRequested) null else followup
-                messages.add(Message(answer, MessageType.ASSISTANT))
+                medicalState = if (medicalStopRequested) null else nextState
+                val full = answer + (evidence?.let { "\n\n--- Source evidence ---\n$it" } ?: "") + "\n\n--- Performance ---\n$diagnostics"
+                medicalChatHistory.response(full, Instant.now().toString(), SystemClock.elapsedRealtime() - questionStarted)
+                messages.add(Message(answer, MessageType.ASSISTANT, evidence = evidence, diagnostics = diagnostics, actions = actions))
+                adapter.notifyItemInserted(messages.lastIndex)
                 trimUiTranscriptForMemory()
-                reloadRecycleView()
+                refreshSendButtonState()
+                requestChatBottomScroll(force = true)
             }
         }
     }
 
     private fun copyLastMedicalAnswer() {
-        val answer = messages.lastOrNull { it.type == MessageType.ASSISTANT }?.content ?: return
+        val answer = messages.lastOrNull { it.type == MessageType.ASSISTANT }?.fullText() ?: return
         (getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager).setPrimaryClip(ClipData.newPlainText("GenieX Medical", answer))
         Toast.makeText(this, "Copied last response", Toast.LENGTH_SHORT).show()
     }
 
-    private fun exportMedicalConversation() {
-        if (isGenerating || medicalImporting) return
-        val transcript = messages.filter { it.type == MessageType.USER || it.type == MessageType.ASSISTANT }
-            .joinToString("\n\n---\n\n") { "${if (it.type == MessageType.USER) "Question" else "Response"}:\n${it.content}" }
-        if (transcript.isBlank()) return
-        AlertDialog.Builder(this).setTitle("Export medical conversation")
-            .setMessage("The export contains local medical source text and your questions. Save only to a trusted local location; do not share proprietary or patient data without permission.")
+    private fun clearMedicalHistory() {
+        medicalState = null
+        medicalChatHistory.clear()
+        messages.clear()
+        reloadRecycleView()
+        refreshSendButtonState()
+    }
+
+    private fun confirmClearMedicalHistory() {
+        if (isGenerating || medicalImporting || medicalExporting) return
+        if (!medicalChatHistory.hasMessages) { clearMedicalHistory(); return }
+        AlertDialog.Builder(this).setTitle("Clear chat?")
+            .setMessage("Save your test conversation to a text file before starting a new chat, or discard it.")
+            .setPositiveButton("Save & clear") { _, _ -> exportMedicalConversation(clearAfterSave = true) }
+            .setNeutralButton("Discard") { _, _ -> clearMedicalHistory() }
+            .setNegativeButton("Cancel", null).show()
+    }
+
+    private fun exportMedicalConversation(clearAfterSave: Boolean = false) {
+        if (isGenerating || medicalImporting || medicalExporting) return
+        if (!medicalChatHistory.hasMessages) {
+            Toast.makeText(this, "No chat history to save", Toast.LENGTH_SHORT).show()
+            return
+        }
+        AlertDialog.Builder(this).setTitle(if (clearAfterSave) "Save & clear chat" else "Save chat history")
+            .setMessage("The text file contains your questions and local medical source excerpts. Choose a trusted local folder such as Downloads. Review for patient or proprietary data before sharing.")
             .setPositiveButton("Choose destination") { _, _ ->
-                pendingExport = transcript
-                startActivityForResult(Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
-                    addCategory(Intent.CATEGORY_OPENABLE); type = "text/plain"; putExtra(Intent.EXTRA_TITLE, "geniex-medical-chat.txt")
-                }, REQUEST_MEDICAL_EXPORT)
+                val stamp = LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss", Locale.US))
+                pendingExport = PendingExport(medicalChatHistory.render(Instant.now().toString()), clearAfterSave)
+                medicalExporting = true
+                refreshSendButtonState()
+                try {
+                    startActivityForResult(Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+                        addCategory(Intent.CATEGORY_OPENABLE)
+                        type = "text/plain"
+                        putExtra(Intent.EXTRA_TITLE, "geniex-medical-chat-$stamp.txt")
+                    }, REQUEST_MEDICAL_EXPORT)
+                } catch (e: Exception) {
+                    pendingExport = null
+                    medicalExporting = false
+                    refreshSendButtonState()
+                    Toast.makeText(this, "Cannot open save picker. Chat retained.", Toast.LENGTH_LONG).show()
+                }
             }.setNegativeButton("Cancel", null).show()
     }
 
@@ -1552,8 +1599,6 @@ class MainActivity : FragmentActivity() {
         }
         resetLoadState()
         InferenceBridge.clear()
-        chatList.clear()
-        vlmChatList.clear()
         settleAfterNativeUnload()
     }
 
@@ -1561,10 +1606,6 @@ class MainActivity : FragmentActivity() {
         vTip.visibility = View.GONE
         btnUnloadModel.visibility = View.GONE
         btnStop.visibility = View.GONE
-        btnAddImage.visibility = View.GONE
-        messages.clear()
-        clearImages()
-        reloadRecycleView()
         if (showToast) Toast.makeText(this, "Model unloaded", Toast.LENGTH_SHORT).show()
         refreshSendButtonState()
         refreshSelectedModelUi()
@@ -1675,95 +1716,6 @@ class MainActivity : FragmentActivity() {
         dialogOnClickListener.resetPositiveButton(alertDialog)
     }
 
-    fun handleResult(
-        sb: StringBuilder,
-        streamResult: LlmStreamResult,
-    ) {
-        when (streamResult) {
-            is LlmStreamResult.Token -> {
-                sb.append(streamResult.text)
-                val now = SystemClock.uptimeMillis()
-                val structuralBoundary =
-                    streamResult.text.indexOf('\n') >= 0 || streamResult.text.contains("```")
-                if (structuralBoundary || now - lastStreamUiUpdateMs >= STREAM_UI_UPDATE_MS) {
-                    lastStreamUiUpdateMs = now
-                    postStreamingAssistantText(sb.toString(), finalRender = false)
-                }
-            }
-
-            is LlmStreamResult.Completed -> {
-                postStreamingAssistantText(sb.toString(), finalRender = true)
-                if (isLoadVlmModel) {
-                    vlmChatList.add(
-                        VlmChatMessage(
-                            "assistant",
-                            listOf(VlmContent("text", sb.toString())),
-                        ),
-                    )
-                    trimVlmHistoryForMemory()
-                } else {
-                    chatList.add(ChatMessage("assistant", sb.toString()))
-                    trimLlmHistoryForMemory()
-                }
-
-                runOnUiThread {
-                    val ttft = String.format(Locale.US, "%.2f", streamResult.profile.ttftMs)
-                    val promptTokens = streamResult.profile.promptTokens
-                    val prefillSpeed = String.format(Locale.US, "%.2f", streamResult.profile.prefillSpeed)
-                    val generatedTokens = streamResult.profile.generatedTokens
-                    val decodingSpeed = String.format(Locale.US, "%.2f", streamResult.profile.decodingSpeed)
-                    val profileData =
-                        "TTFT: $ttft ms; Prompt Tokens: $promptTokens; \nPrefilling Speed: $prefillSpeed tok/s\nGenerated Tokens: $generatedTokens; Decoding Speed: $decodingSpeed tok/s"
-                    messages.add(Message(profileData, MessageType.PROFILE))
-                    adapter.notifyItemInserted(messages.lastIndex)
-                    streamingMessageIndex = -1
-                    trimUiTranscriptForMemory()
-                    requestChatBottomScroll()
-                }
-                Log.d(TAG, "Completed: ${streamResult.profile}")
-            }
-
-            is LlmStreamResult.Error -> {
-                removeLoadingIndicator()
-                runOnUiThread {
-                    val reason = streamResult.throwable.message ?: streamResult.throwable.toString()
-                    messages.add(Message("Error: $reason", MessageType.PROFILE))
-                    adapter.notifyItemInserted(messages.lastIndex)
-                    streamingMessageIndex = -1
-                    trimUiTranscriptForMemory()
-                    requestChatBottomScroll()
-                }
-                Log.d(TAG, "Error: $streamResult")
-            }
-        }
-    }
-
-    private fun postStreamingAssistantText(content: String, finalRender: Boolean) {
-        runOnUiThread {
-            removeLoadingIndicatorOnMainThread()
-            val idx = streamingMessageIndex
-            if (idx < 0 || idx >= messages.size || messages[idx].type != MessageType.ASSISTANT) {
-                messages.add(Message(content, MessageType.ASSISTANT))
-                streamingMessageIndex = messages.lastIndex
-                adapter.notifyItemInserted(streamingMessageIndex)
-            } else {
-                messages[idx] = Message(content, MessageType.ASSISTANT)
-                if (finalRender) {
-                    adapter.notifyItemChanged(idx)
-                } else {
-                    adapter.notifyItemChanged(idx, ChatAdapter.PAYLOAD_STREAM_TEXT)
-                }
-            }
-            requestChatBottomScroll()
-        }
-    }
-
-    /**
-     * True when the user is already at (or very near) the bottom of the chat.
-     * This is intentionally based on the decorated bottom of the last item, not
-     * just its adapter position: a single long streaming answer can be taller
-     * than the entire RecyclerView while still being the "last visible item".
-     */
     private fun isChatNearBottom(): Boolean {
         if (messages.isEmpty()) return true
         val recycler = binding.rvChat
@@ -1808,75 +1760,6 @@ class MainActivity : FragmentActivity() {
         }
     }
 
-    private fun trimLlmHistoryForMemory() {
-        val contextCharBudget =
-            ((InferenceBridge.contextWindowTokens -
-                PerformanceTuning.CONTEXT_SAFETY_TOKENS -
-                PerformanceTuning.DEFAULT_RESPONSE_TOKENS)
-                .coerceAtLeast(PerformanceTuning.MIN_RESPONSE_TOKENS) * 2)
-        val charLimit = minOf(PerformanceTuning.MAX_NATIVE_HISTORY_CHARS, contextCharBudget)
-        var totalChars = chatList.sumOf { it.content.length }
-
-        // Remove complete oldest turns. Removing a user message without its
-        // paired assistant reply can produce assistant->user history, and some
-        // native Jinja templates abort the process on that invalid role order.
-        while (chatList.size > PerformanceTuning.MAX_NATIVE_HISTORY_MESSAGES || totalChars > charLimit) {
-            val removeCount = ChatRolePolicy.oldestTurnPrefixCount(chatList.map { it.role })
-            if (removeCount == 0) break
-            repeat(removeCount) {
-                totalChars -= chatList.removeAt(0).content.length
-            }
-        }
-    }
-
-    private fun trimVlmHistoryForMemory() {
-        fun messageChars(message: VlmChatMessage): Int =
-            message.contents.sumOf { content -> if (content.type == "text") content.text?.length ?: 0 else 0 }
-
-        val contextCharBudget =
-            ((InferenceBridge.contextWindowTokens -
-                PerformanceTuning.CONTEXT_SAFETY_TOKENS -
-                PerformanceTuning.DEFAULT_RESPONSE_TOKENS)
-                .coerceAtLeast(PerformanceTuning.MIN_RESPONSE_TOKENS) * 2)
-        val charLimit = minOf(PerformanceTuning.MAX_NATIVE_HISTORY_CHARS, contextCharBudget)
-        var totalChars = vlmChatList.sumOf(::messageChars)
-        while (vlmChatList.size > PerformanceTuning.MAX_NATIVE_HISTORY_MESSAGES || totalChars > charLimit) {
-            val removeCount = ChatRolePolicy.oldestTurnPrefixCount(vlmChatList.map { it.role.orEmpty() })
-            if (removeCount == 0) break
-            repeat(removeCount) {
-                totalChars -= messageChars(vlmChatList.removeAt(0))
-            }
-        }
-    }
-
-    private fun ensureValidLlmHistoryForTemplate(currentUser: ChatMessage) {
-        val roleError = ChatRolePolicy.validateForGeneration(chatList.map { it.role }) ?: return
-        DiagnosticsLogger.log(
-            "WARN",
-            TAG,
-            "repairing invalid LLM role history before native template: $roleError roles=${chatList.map { it.role }}",
-        )
-        chatList.clear()
-        chatList.add(currentUser)
-    }
-
-    private fun ensureValidVlmHistoryForTemplate(currentUser: VlmChatMessage) {
-        val roleError = ChatRolePolicy.validateForGeneration(vlmChatList.map { it.role.orEmpty() }) ?: return
-        DiagnosticsLogger.log(
-            "WARN",
-            TAG,
-            "repairing invalid VLM role history before native template: $roleError roles=${vlmChatList.map { it.role }}",
-        )
-        vlmChatList.clear()
-        vlmChatList.add(currentUser)
-    }
-
-    private fun openGallery() {
-        val intent = Intent(Intent.ACTION_PICK, null)
-        intent.setDataAndType(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, "image/*")
-        startActivityForResult(intent, 1)
-    }
-
     override fun onActivityResult(
         requestCode: Int,
         resultCode: Int,
@@ -1884,12 +1767,30 @@ class MainActivity : FragmentActivity() {
     ) {
         super.onActivityResult(requestCode, resultCode, data)
         if (requestCode == REQUEST_MEDICAL_EXPORT) {
-            val text = pendingExport
+            val export = pendingExport
             pendingExport = null
             val uri = data?.data
-            if (resultCode == Activity.RESULT_OK && uri != null && text != null) modelScope.launch {
-                val ok = runCatching { contentResolver.openOutputStream(uri)?.use { it.write(text.toByteArray(Charsets.UTF_8)) } ?: error("Cannot open export") }.isSuccess
-                runOnUiThread { Toast.makeText(this@MainActivity, if (ok) "Conversation exported" else "Export failed", Toast.LENGTH_SHORT).show() }
+            if (resultCode != Activity.RESULT_OK || uri == null || export == null) {
+                medicalExporting = false
+                refreshSendButtonState()
+                return
+            }
+            modelScope.launch {
+                val ok = runCatching {
+                    contentResolver.openOutputStream(uri, "wt")?.use { stream ->
+                        stream.write(export.text.toByteArray(Charsets.UTF_8))
+                        stream.flush()
+                    } ?: error("Cannot open export")
+                }.isSuccess
+                runOnUiThread {
+                    if (isFinishing || isDestroyed) return@runOnUiThread
+                    medicalExporting = false
+                    if (ok && export.clearAfterSave) clearMedicalHistory()
+                    refreshSendButtonState()
+                    Toast.makeText(this@MainActivity,
+                        if (!ok) "Save failed. Chat retained." else if (export.clearAfterSave) "Chat saved and cleared" else "Chat history saved",
+                        Toast.LENGTH_LONG).show()
+                }
             }
             return
         }
@@ -1916,286 +1817,22 @@ class MainActivity : FragmentActivity() {
 
     }
 
-    private fun openTextTranscriptPicker() {
-        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
-            addCategory(Intent.CATEGORY_OPENABLE)
-            type = "text/plain"
-            putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
-        }
-        startActivityForResult(intent, REQUEST_TEXT_TRANSCRIPTS)
-    }
-
-    private fun importSelectedTextTranscripts(data: Intent?) {
-        val uris = mutableListOf<Uri>()
-        data?.clipData?.let { clip ->
-            for (i in 0 until clip.itemCount) uris += clip.getItemAt(i).uri
-        }
-        data?.data?.let { if (it !in uris) uris += it }
-        if (uris.isEmpty()) return
-
-        modelScope.launch {
-            var imported = 0
-            var lastError: String? = null
-            uris.forEach { uri ->
-                DocumentProcessor.importUri(this@MainActivity, uri)
-                    .onSuccess { ref ->
-                        if (selectedDocuments.none { it.id == ref.id }) selectedDocuments += ref
-                        imported += 1
-                    }
-                    .onFailure { error -> lastError = error.message }
-            }
-            runOnUiThread {
-                refreshDocumentUi()
-                val message = when {
-                    imported > 0 && lastError != null -> "Attached $imported transcript(s). One or more files could not be added: $lastError"
-                    imported > 0 -> "Attached $imported transcript${if (imported == 1) "" else "s"}."
-                    else -> lastError ?: "No transcript files were added."
-                }
-                Toast.makeText(this@MainActivity, message, Toast.LENGTH_LONG).show()
-            }
-        }
-    }
-
-    private fun refreshDocumentUi(progress: String? = null) {
-        if (!::llDocuments.isInitialized ||
-            !::tvAttachedDocuments.isInitialized ||
-            !::tvDocumentStatus.isInitialized ||
-            !::btnDocumentMode.isInitialized) return
-        runOnUiThread {
-            if (isFinishing || isDestroyed) return@runOnUiThread
-            val count = selectedDocuments.size
-            llDocuments.visibility = if (count > 0) View.VISIBLE else View.GONE
-            tvAttachedDocuments.text = if (count == 0) "" else buildString {
-                append("$count transcript${if (count == 1) "" else "s"} attached")
-                selectedDocuments.take(3).forEach { append("\n• ${it.displayName}") }
-                if (count > 3) append("\n• +${count - 3} more")
-            }
-            btnDocumentMode.text = if (documentLectureMode) "Lecture notes" else "Ask files"
-            tvDocumentStatus.text = progress ?: if (documentLectureMode) {
-                "Whole-lecture mode • all attached files are processed in order. Leave the message blank to use the lecture-notes preset."
-            } else {
-                "Ask-files mode • type a question and only relevant transcript excerpts are sent to the model."
-            }
-            refreshSendButtonState()
-        }
-    }
-
-    private fun sendDocumentRequest(input: String) {
-        if (selectedDocuments.isEmpty()) return
-        if (!documentLectureMode && input.isBlank()) {
-            Toast.makeText(this, "Type a question about the attached transcripts.", Toast.LENGTH_SHORT).show()
-            return
-        }
-        val docsSnapshot = selectedDocuments.toList()
-        val userText = if (documentLectureMode) {
-            input.ifBlank { DocumentProcessor.DEFAULT_LECTURE_PROMPT }
-        } else {
-            input
-        }
-        etInput.setText("")
-        etInput.clearFocus()
-        (getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager)
-            .hideSoftInputFromWindow(etInput.windowToken, 0)
-
-        messages.add(
-            Message(
-                if (documentLectureMode) {
-                    "Summarize ${docsSnapshot.size} attached lecture transcript${if (docsSnapshot.size == 1) "" else "s"}."
-                } else {
-                    userText
-                },
-                MessageType.USER,
-            ),
-        )
-        reloadRecycleView()
-        showLoadingIndicator()
-        isGenerating = true
-        refreshSendButtonState()
-        DiagnosticsLogger.checkpoint(
-            if (documentLectureMode) "DOCUMENT_SUMMARY_BEGIN" else "DOCUMENT_QA_BEGIN",
-            "files=${docsSnapshot.size}",
-        )
-
-        documentStopRequested = false
-        documentJob = modelScope.launch {
-            try {
-                val result = if (documentLectureMode) {
-                    DocumentProcessor.summarizeLecture(
-                        context = this@MainActivity,
-                        documents = docsSnapshot,
-                        customPrompt = userText,
-                    onProgress = { p ->
-                        refreshDocumentUi(
-                            buildString {
-                                append(p.phase)
-                                if (p.total > 0) append(" • ${p.completed}/${p.total}")
-                                if (p.detail.isNotBlank()) append(" • ${p.detail}")
-                            },
-                        )
-                    },
-                    shouldCancel = { documentStopRequested },
-                    ).map { it.markdown }
-                } else {
-                    DocumentProcessor.answerFromDocuments(this@MainActivity, docsSnapshot, userText)
-                }
-                result.onSuccess { answer ->
-                    runOnUiThread {
-                        removeLoadingIndicatorOnMainThread()
-                        messages.add(Message(answer, MessageType.ASSISTANT))
-                        trimUiTranscriptForMemory()
-                        reloadRecycleView()
-                        if (documentLectureMode) {
-                            documentLectureMode = false
-                            refreshDocumentUi("Summary complete • switched to Ask files for follow-up questions.")
-                        } else {
-                            refreshDocumentUi()
-                        }
-                    }
-                }.onFailure { error ->
-                    DiagnosticsLogger.log("ERROR", "Documents", "document request failed", error)
-                    val wasStopped = error is java.util.concurrent.CancellationException || documentStopRequested
-                    runOnUiThread {
-                        removeLoadingIndicatorOnMainThread()
-                        val text = if (wasStopped) {
-                            "Document processing stopped."
-                        } else {
-                            "Document processing failed: ${error.message}"
-                        }
-                        messages.add(Message(text, MessageType.ASSISTANT))
-                        reloadRecycleView()
-                        refreshDocumentUi(if (wasStopped) "Stopped" else "Failed: ${error.message}")
-                    }
-                }
-            } finally {
-                isGenerating = false
-                documentJob = null
-                documentStopRequested = false
-                refreshSendButtonState()
-            }
-        }
-    }
-
-    private fun clearHistory() {
-        if (!hasLoadedModel()) {
-            chatList.clear()
-            vlmChatList.clear()
-            messages.clear()
-            clearImages()
-            reloadRecycleView()
-            return
-        }
-        if (DocumentProcessor.isProcessing()) {
-            Toast.makeText(this, "Transcript processing is still running.", Toast.LENGTH_SHORT).show()
-            return
-        }
-        if (InferenceBridge.isBusy()) {
-            Toast.makeText(this, "Model is busy. Clear the chat after generation finishes.", Toast.LENGTH_SHORT).show()
-            return
-        }
-
-        modelScope.launch {
-            try {
-                val ran = InferenceBridge.tryRunExclusive {
-                    val resetCode = when {
-                        isLoadLlmModel -> llmWrapper.reset()
-                        isLoadVlmModel -> vlmWrapper.reset()
-                        else -> 0
-                    }
-                    if (resetCode != 0) {
-                        runOnUiThread {
-                            Toast.makeText(
-                                this@MainActivity,
-                                "Could not reset model context (rc=$resetCode).",
-                                Toast.LENGTH_LONG,
-                            ).show()
-                        }
-                        return@tryRunExclusive
-                    }
-                    chatList.clear()
-                    vlmChatList.clear()
-                    runOnUiThread {
-                        messages.clear()
-                        clearImages()
-                        reloadRecycleView()
-                    }
-                }
-                if (!ran) {
-                    runOnUiThread {
-                        Toast.makeText(
-                            this@MainActivity,
-                            "Model became busy. Clear the chat after generation finishes.",
-                            Toast.LENGTH_SHORT,
-                        ).show()
-                    }
-                }
-            } catch (error: kotlinx.coroutines.CancellationException) {
-                throw error
-            } catch (error: Throwable) {
-                DiagnosticsLogger.log("ERROR", TAG, "clear history reset failed", error)
-                runOnUiThread {
-                    Toast.makeText(
-                        this@MainActivity,
-                        error.message ?: "Could not clear model context",
-                        Toast.LENGTH_LONG,
-                    ).show()
-                }
-            }
-        }
-    }
-
-    private fun clearImages() {
-        savedImageFiles.clear()
-        refreshTopScrollContainer()
-    }
-
-    private fun refreshTopScrollContainer() {
-        refreshSendButtonState()
-        runOnUiThread {
-            topScrollContainer.removeAllViews()
-            if (savedImageFiles.isEmpty()) {
-                scrollImages.visibility = View.GONE
-                return@runOnUiThread
-            }
-
-            scrollImages.visibility = View.VISIBLE
-
-            for (file in savedImageFiles) {
-                val itemView =
-                    LayoutInflater
-                        .from(this)
-                        .inflate(R.layout.item_image_scroll, topScrollContainer, false)
-                val ivImage = itemView.findViewById<ImageView>(R.id.iv_image)
-                val btnRemove = itemView.findViewById<ImageButton>(R.id.btn_remove)
-
-                ivImage.setImageURI(Uri.fromFile(file))
-
-                btnRemove.setOnClickListener {
-                    savedImageFiles.remove(file)
-                    refreshTopScrollContainer()
-                }
-                topScrollContainer.addView(itemView)
-            }
-        }
-    }
-
     /** Keep the visible transcript bounded so long sessions do not retain an
-     * ever-growing graph of message strings, spans and image-row views. Native
-     * model history is bounded separately in trimLlmHistoryForMemory()/
-     * trimVlmHistoryForMemory().
+     * ever-growing graph of message strings and spans. Export history remains separate.
      */
     private fun trimUiTranscriptForMemory() {
         var removed = 0
-        var totalChars = messages.sumOf { it.content.length }
+        var totalChars = messages.sumOf { it.content.length + (it.evidence?.length ?: 0) }
         while (messages.size > PerformanceTuning.MAX_UI_MESSAGES ||
             (messages.size > 2 && totalChars > PerformanceTuning.MAX_UI_CHARS)
         ) {
-            totalChars -= messages.removeAt(0).content.length
+            val removedMessage = messages.removeAt(0)
+            totalChars -= removedMessage.content.length + (removedMessage.evidence?.length ?: 0)
             removed += 1
         }
         if (removed <= 0) return
 
         if (loadingMessageIndex >= 0) loadingMessageIndex = (loadingMessageIndex - removed).coerceAtLeast(-1)
-        if (streamingMessageIndex >= 0) streamingMessageIndex = (streamingMessageIndex - removed).coerceAtLeast(-1)
         adapter.notifyItemRangeRemoved(0, removed)
         DiagnosticsLogger.log(
             "INFO",
@@ -2215,12 +1852,9 @@ class MainActivity : FragmentActivity() {
             chatAutoFollowEnabled = true
             messages.add(Message("", MessageType.LOADING))
             loadingMessageIndex = messages.size - 1
-            reloadRecycleView()
+            adapter.notifyItemInserted(loadingMessageIndex)
+            requestChatBottomScroll(force = true)
         }
-    }
-
-    private fun removeLoadingIndicator() {
-        runOnUiThread { removeLoadingIndicatorOnMainThread() }
     }
 
     private fun removeLoadingIndicatorOnMainThread() {
@@ -2232,7 +1866,6 @@ class MainActivity : FragmentActivity() {
         if (messages[idx].type == MessageType.LOADING) {
             messages.removeAt(idx)
             adapter.notifyItemRemoved(idx)
-            if (streamingMessageIndex > idx) streamingMessageIndex -= 1
         }
         loadingMessageIndex = -1
     }
@@ -2251,10 +1884,8 @@ class MainActivity : FragmentActivity() {
         private const val MENU_MEDICAL_LIBRARY = 4106
         private const val MENU_COPY = 4107
         private const val MENU_EXPORT = 4108
-        private const val REQUEST_TEXT_TRANSCRIPTS = 3001
         private const val REQUEST_MODEL_MANAGEMENT = 3002
         private const val MENU_MANAGE_MODELS = 4101
-        private const val MENU_WEB_SERVER = 4102
         private const val MENU_DIAGNOSTICS = 4103
         private const val MENU_CHANGE_COMPUTE = 4104
         private const val MENU_TEXT_CONTEXT = 4105
@@ -2270,10 +1901,6 @@ class MainActivity : FragmentActivity() {
         private const val GPU_MIN_EXTRA_HEADROOM_BYTES = GIB_BYTES
         private const val MODEL_UNLOAD_SETTLE_MS = 1500L
         private const val FALLBACK_VLM_IMAGE_SIZE = 448
-        // Progressive Markdown is intentionally frame-ish rather than per-token.
-        // Parsing a growing document on every native output piece causes avoidable
-        // UI allocations; ~6-7 renders/sec is visually continuous without jank.
-        private const val STREAM_UI_UPDATE_MS = 150L
         private const val CHAT_BOTTOM_THRESHOLD_DP = 72
 
         /** Room for an image, its answer, and a follow-up turn, over the image cost. */

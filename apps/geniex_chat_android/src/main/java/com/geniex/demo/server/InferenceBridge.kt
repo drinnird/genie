@@ -18,6 +18,9 @@ import kotlinx.coroutines.sync.withLock
 
 object InferenceBridge {
     private val mutex = Mutex()
+    data class MedicalProfile(val ttftMs: Double, val promptTokens: Long, val generatedTokens: Long, val prefillSpeed: Double, val decodingSpeed: Double)
+    @Volatile var lastMedicalProfile: MedicalProfile? = null
+        private set
 
     @Volatile
     private var llm: LlmWrapper? = null
@@ -176,6 +179,7 @@ object InferenceBridge {
         enableThinking: Boolean = false,
         maxTokens: Int = DEFAULT_MAX_TOKENS,
     ): Result<String> = mutex.withLock {
+        lastMedicalProfile = null
         val out = StringBuilder()
         streamChatLocked(messages, enableThinking, maxTokens) { token -> out.append(token) }
             .map { out.toString() }
@@ -352,7 +356,7 @@ object InferenceBridge {
                     when (result) {
                         is LlmStreamResult.Token -> onToken(result.text)
                         is LlmStreamResult.Error -> streamError = result.throwable
-                        is LlmStreamResult.Completed -> Unit
+                        is LlmStreamResult.Completed -> lastMedicalProfile = MedicalProfile(result.profile.ttftMs.toDouble(),result.profile.promptTokens.toLong(),result.profile.generatedTokens.toLong(),result.profile.prefillSpeed.toDouble(),result.profile.decodingSpeed.toDouble())
                     }
                 }
             }.fold(
@@ -382,7 +386,7 @@ object InferenceBridge {
                 when (result) {
                     is LlmStreamResult.Token -> onToken(result.text)
                     is LlmStreamResult.Error -> streamError = result.throwable
-                    is LlmStreamResult.Completed -> Unit
+                    is LlmStreamResult.Completed -> lastMedicalProfile = MedicalProfile(result.profile.ttftMs.toDouble(),result.profile.promptTokens.toLong(),result.profile.generatedTokens.toLong(),result.profile.prefillSpeed.toDouble(),result.profile.decodingSpeed.toDouble())
                 }
             }
         }.fold(

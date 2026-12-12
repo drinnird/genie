@@ -15,7 +15,7 @@ android {
         minSdk 31
         targetSdk 34
         versionCode 1
-        versionName '1.0'
+        versionName '2.0-alpha'
         testInstrumentationRunner 'androidx.test.runner.AndroidJUnitRunner'
     }
 
@@ -59,11 +59,7 @@ dependencies {
 
     // Markwon (Markdown rendering)
     implementation 'io.noties.markwon:core:4.6.2'
-    implementation 'io.noties.markwon:ext-strikethrough:4.6.2'
     implementation 'io.noties.markwon:ext-tables:4.6.2'
-    implementation 'io.noties.markwon:linkify:4.6.2'
-    implementation 'io.noties.markwon:ext-latex:4.6.2'
-    implementation 'io.noties.markwon:inline-parser:4.6.2'
 
     // Status bar (immersionbar, Maven Central)
     implementation 'com.geyifeng.immersionbar:immersionbar:3.2.2'

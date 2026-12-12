@@ -1,4 +1,4 @@
-# GenieX Medical — alpha 1
+# GenieX Medical — alpha 1.1 (chat history export)
 
 **For personal reference/engineering evaluation only. Not a validated medical device or medication administration decision tool.**
 
@@ -36,7 +36,7 @@ Use a fresh chat and ask these exact questions:
 4. `IV record 7346233` — original record findings and citations.
 5. `Admixture Vancomycin hydrochloride and Cefepime hydrochloride` — expected six result records, C=3/I=1/U=2. Not an administration recommendation.
 6. `compare these studies` — explicit contextual follow-up after a successful pair search.
-7. In gear menu **Copy last answer** or long-press the answer; **Export conversation** opens a save picker. Export only to a trusted local destination.
+7. In gear menu **Copy last answer** or long-press the answer; **Save chat history (.txt)** or the visible **Save chat** button opens a save picker. **Clear chat** offers Save & clear, Discard or Cancel. Export only to a trusted local destination.
 8. Clear chat, turn on airplane mode, repeat query to check offline access. Reopen the app and check import persistence.
 
 For additional libraries, use `interaction between <two exact names>` (category candidate search, generic-side exceptions flagged, dependencies and brand exception logic not fully validated), `<exact drug/topic title> adverse effects` (section search), `section <id>` (inspect extended excerpt), `pill imprint <imprint>` (candidate list, not definitive identification), `calculator <name>` (reference text only, no embedded script execution). Unknown/ambiguous names produce suggestions or a no-evidence response, not model-memory chat. `help` lists supported query styles. Query routing is keyword based, not yet unrestricted natural-language understanding. No automated multi-drug regimen check, validated cross-database ID joins, exact concentration matching decision, pill-image matching or executable clinical calculator is provided. Patient education is not a professional disease treatment source.
@@ -55,4 +55,18 @@ For additional libraries, use `interaction between <two exact names>` (category 
 python tests/medical/test_prepare.py
 kotlinc apps/geniex_chat_android/src/main/java/com/geniex/demo/medical/MedicalEvidence.kt tests/medical/MedicalEvidenceTest.kt -include-runtime -d medical-policy.jar
 java -jar medical-policy.jar
+```
+
+## Alpha 1.1 chat export
+
+- Tap **Save chat** to save a UTF-8 text file, or **Clear chat > Save & clear** to save before clearing. The filename includes local date and time. Choose Downloads or another trusted local folder. No automatic upload occurs.
+- Export includes numbered medical questions and responses, timestamps, requested compute, configured context, and end-to-end response time. Requested compute is not measured accelerator utilization. Loading messages and import logs are excluded. Excerpts are exported exactly as displayed by the medical answer engine; source sections already shortened by retrieval remain shortened.
+- The transcript is kept separately from the bounded visible chat, so older completed answers are retained until Clear chat. It remains in activity memory, not a crash-recovery log; save before closing/restarting the activity. Cancellation or write failure does not clear the active session.
+- The corrected Windows database preparation script is bundled, but no reconversion/reimport is needed for an in-place APK update. No changes to medical routing or inference.
+- Test on device: send two questions, tap Save chat, save in Downloads, inspect text; cancel Save & clear and verify chat stays; repeat and save successfully, verify chat clears and next test starts at 1. The standalone transcript test passed; Android picker and layout have not been tested here.
+
+Portable transcript test:
+```bash
+kotlinc apps/geniex_chat_android/src/main/java/com/geniex/demo/medical/MedicalChatHistory.kt tests/medical/MedicalChatHistoryTest.kt -include-runtime -d chat-history-test.jar
+java -jar chat-history-test.jar
 ```

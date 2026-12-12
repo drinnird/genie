@@ -28,7 +28,7 @@ jobs:
           test -f apps/geniex_chat_android/build.gradle
           test -f apps/geniex_chat_android/settings.gradle
           test -f apps/geniex_chat_android/src/main/AndroidManifest.xml
-          test -f apps/geniex_chat_android/src/main/assets/web/index.html
+          test -f apps/geniex_chat_android/src/main/assets/model_list.json
           if grep -R --line-number -E 'apps/_shared|_shared/android/common.gradle|ANDROID_(COMPILE|MIN|TARGET)_API|ANDROID_NDK_VERSION' \
               apps/geniex_chat_android/build.gradle; then
             echo "Unexpected shared-build dependency remains in build.gradle."
@@ -79,9 +79,9 @@ jobs:
         run: |
           set -euo pipefail
           VERSION_CODE=$((10#$RUN_NUMBER * 1000 + 10#$RUN_ATTEMPT))
-          VERSION_NAME="0.37.2-custom.${RUN_NUMBER}.${RUN_ATTEMPT}"
+          VERSION_NAME="2.0-alpha.${RUN_NUMBER}.${RUN_ATTEMPT}"
           RELEASE_TAG="geniex-v${VERSION_NAME}"
-          APK_NAME="GenieX-Chat-v${VERSION_NAME}.apk"
+          APK_NAME="GenieX-Medical-v${VERSION_NAME}.apk"
 
           if (( VERSION_CODE > 2100000000 )); then
             echo "Generated versionCode is too large."
@@ -170,6 +170,6 @@ jobs:
             "$APK_PATH" \
             --repo "$GITHUB_REPOSITORY" \
             --target "$GITHUB_SHA" \
-            --title "GenieX Chat v${VERSION_NAME}" \
+            --title "GenieX Medical v${VERSION_NAME}" \
             --notes-file release-notes.md \
             --latest
