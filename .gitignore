@@ -1,0 +1,19 @@
+# Never commit local medical data or model weights
+*.db
+*.sqlite
+*.sqlite3
+*.db-wal
+*.db-shm
+*.sqlite3-wal
+*.sqlite3-shm
+*.cblite2/
+medical_import*/
+*evidence*.json
+*medical_db_report*.json
+*medical_evidence_report*.json
+*.gguf
+*.apk
+__pycache__/
+*.pyc
+.gradle/
+**/build/

@@ -178,6 +178,12 @@ class ChatAdapter(
             markwon.setMarkdown(tvMessage, markdown)
             tvMessage.setTextIsSelectable(true)
             tvMessage.movementMethod = LinkMovementMethod.getInstance()
+            tvMessage.setOnLongClickListener {
+                val clipboard = itemView.context.getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                clipboard.setPrimaryClip(android.content.ClipData.newPlainText("GenieX Medical", message.content))
+                android.widget.Toast.makeText(itemView.context, "Response copied", android.widget.Toast.LENGTH_SHORT).show()
+                true
+            }
         }
 
         fun bindStreaming(message: Message) {

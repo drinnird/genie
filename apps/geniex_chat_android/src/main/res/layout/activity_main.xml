@@ -31,7 +31,7 @@
                 <TextView
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:text="GenieX"
+                    android:text="GenieX Medical"
                     android:textColor="@color/font_black"
                     android:textSize="24sp"
                     android:textStyle="bold" />
@@ -243,7 +243,7 @@
                         android:layout_height="wrap_content"
                         android:layout_weight="1"
                         android:background="@drawable/bg_input_box_background"
-                        android:hint="Message your model…"
+                        android:hint="Ask a medical question…"
                         android:imeOptions="actionSend"
                         android:inputType="textCapSentences|textMultiLine"
                         android:maxLines="6"
@@ -287,7 +287,7 @@
                         android:layout_width="wrap_content"
                         android:layout_height="44dp"
                         android:minHeight="44dp"
-                        android:text="Attach TXT" />
+                        android:text="Medical library" />
 
                     <com.google.android.material.button.MaterialButton
                         android:id="@+id/btn_add_image"

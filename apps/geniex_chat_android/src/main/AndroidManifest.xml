@@ -17,7 +17,7 @@
 
     <application
         android:name=".MyApplication"
-        android:allowBackup="true"
+        android:allowBackup="false"
         android:dataExtractionRules="@xml/data_extraction_rules"
         android:fullBackupContent="@xml/backup_rules"
         android:icon="@mipmap/ic_launcher"
@@ -33,17 +33,6 @@
             android:exported="false"
             android:foregroundServiceType="dataSync"
             android:stopWithTask="false" />
-        <service
-            android:name=".server.LocalApiService"
-            android:exported="false"
-            android:foregroundServiceType="specialUse">
-            <property
-                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
-                android:value="Local on-device AI HTTP API server" />
-        </service>
-        <activity
-            android:name=".server.ServerActivity"
-            android:exported="false" />
         <activity
             android:name=".diagnostics.DiagnosticsActivity"
             android:exported="false" />

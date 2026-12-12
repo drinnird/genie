@@ -7,6 +7,10 @@ package com.geniex.demo
 import android.app.Activity
 import android.app.ActivityManager
 import android.content.Context
+import android.content.ClipData
+import android.content.ClipboardManager
+import com.geniex.demo.medical.MedicalLibrary
+import com.geniex.demo.medical.MedicalEvidence
 import android.content.DialogInterface
 import android.content.Intent
 import android.net.Uri
@@ -85,6 +89,11 @@ import java.util.Locale
 
 class MainActivity : FragmentActivity() {
     private val binding: ActivityMainBinding by inflate()
+    private val medicalLibrary by lazy { MedicalLibrary(applicationContext) }
+    private var medicalFollowup: String? = null
+    @Volatile private var medicalImporting = false
+    @Volatile private var medicalStopRequested = false
+    private var pendingExport: String? = null
     private var modelLoadJob: Job? = null
     private var documentJob: Job? = null
     private lateinit var llDownloading: LinearLayout
@@ -175,6 +184,8 @@ class MainActivity : FragmentActivity() {
         // Build the UI before initializing GenieX. The SDK init callback may
         // complete synchronously, so any callback that touches views must not
         // run before lateinit view fields are assigned.
+        LocalApiServer.stop()
+        AppPreferences.consumeResumeServerAfterRestart(this)
         parseModelList()
         initView()
         uiReady = true
@@ -293,6 +304,9 @@ class MainActivity : FragmentActivity() {
 
         btnSend = findViewById(R.id.btn_send)
         btnSend.isEnabled = false
+        btnAttachText.text = "Medical library"
+        btnAddImage.visibility = View.GONE
+        etInput.hint = "Ask a medical question…"
         etInput.doAfterTextChanged { refreshSendButtonState() }
         btnClearHistory = findViewById(R.id.btn_clear_history)
         scrollImages = findViewById(R.id.scroll_images)
@@ -373,11 +387,7 @@ class MainActivity : FragmentActivity() {
     }
 
     private fun refreshServerStatusUi() {
-        tvServerStatusCompact.text = if (LocalApiServer.isRunning()) {
-            "API • ${LocalApiServer.lanUrl() ?: LocalApiServer.localhostUrl()}"
-        } else {
-            "API server off"
-        }
+        tvServerStatusCompact.text = "Offline medical library • API disabled"
     }
 
     private fun showInterruptedLoadWarning() {
@@ -449,16 +459,7 @@ class MainActivity : FragmentActivity() {
 
     private fun onLoadModelSuccess(tip: String) {
         nativeRuntimeWasUsed = true
-        val resumeServer = AppPreferences.consumeResumeServerAfterRestart(this)
-        if (resumeServer && !LocalApiServer.isRunning()) {
-            LocalApiService.start(
-                applicationContext,
-                AppPreferences.getServerPort(this),
-                AppPreferences.isLanEnabled(this),
-                AppPreferences.getApiKey(this),
-            )
-            DiagnosticsLogger.log("INFO", "ApiServer", "foreground server resume requested after model switch")
-        }
+        AppPreferences.consumeResumeServerAfterRestart(this)
         updateUiForLoadedModel(tip)
     }
 
@@ -466,7 +467,7 @@ class MainActivity : FragmentActivity() {
         runOnUiThread {
             if (isFinishing || isDestroyed) return@runOnUiThread
             toast?.let { Toast.makeText(this@MainActivity, it, Toast.LENGTH_SHORT).show() }
-            btnAddImage.visibility = if (isLoadVlmModel) View.VISIBLE else View.GONE
+            btnAddImage.visibility = View.GONE
             btnUnloadModel.visibility = View.VISIBLE
             llLoading.visibility = View.INVISIBLE
             btnStop.visibility = if (isGenerating) View.VISIBLE else View.GONE
@@ -504,13 +505,9 @@ class MainActivity : FragmentActivity() {
         runOnUiThread {
             if (isFinishing || isDestroyed) return@runOnUiThread
             val hasText = etInput.text?.isNotBlank() == true
-            val hasImageAttachment = savedImageFiles.isNotEmpty()
-            val hasDocuments = selectedDocuments.isNotEmpty()
-            val documentReady = hasDocuments && (documentLectureMode || hasText)
-            btnSend.isEnabled =
-                hasLoadedModel() && !isGenerating && !DocumentProcessor.isProcessing() &&
-                    (hasText || hasImageAttachment || documentReady)
-            btnStop.visibility = if (hasLoadedModel() && isGenerating) View.VISIBLE else View.GONE
+            btnSend.isEnabled = hasText && !isGenerating && !medicalImporting && modelLoadJob?.isActive != true
+            btnAttachText.isEnabled = !isGenerating && !medicalImporting
+            btnStop.visibility = if (isGenerating && !medicalImporting) View.VISIBLE else View.GONE
         }
     }
 
@@ -674,8 +671,7 @@ class MainActivity : FragmentActivity() {
             "SAFE_RUNTIME_RESTART",
             "model=${selectModelData.modelName} compute=$computeUnit",
         )
-        val serverWasRunning = resumeServerAfterRestart ?: LocalApiServer.isRunning()
-        AppPreferences.setResumeServerAfterRestart(this, serverWasRunning)
+        AppPreferences.setResumeServerAfterRestart(this, false)
         if (LocalApiServer.isRunning()) LocalApiServer.stop()
         Toast.makeText(this, "Restarting the model engine for a clean switch…", Toast.LENGTH_SHORT).show()
         startActivity(
@@ -721,7 +717,7 @@ class MainActivity : FragmentActivity() {
             Toast.makeText(this, "A model operation is already in progress.", Toast.LENGTH_SHORT).show()
             return
         }
-        if (DocumentProcessor.isProcessing() || isGenerating) {
+        if (DocumentProcessor.isProcessing() || isGenerating || medicalImporting) {
             llLoading.visibility = View.INVISIBLE
             vTip.visibility = View.GONE
             Toast.makeText(this, "Finish or stop the current inference before switching compute/model.", Toast.LENGTH_SHORT).show()
@@ -771,14 +767,6 @@ class MainActivity : FragmentActivity() {
                 throw error
             } catch (error: Throwable) {
                 DiagnosticsLogger.log("ERROR", TAG, "automatic model switch unload failed", error)
-                if (serverWasRunning && !LocalApiServer.isRunning()) {
-                    LocalApiService.start(
-                        applicationContext,
-                        AppPreferences.getServerPort(this@MainActivity),
-                        AppPreferences.isLanEnabled(this@MainActivity),
-                        AppPreferences.getApiKey(this@MainActivity),
-                    )
-                }
                 runOnUiThread {
                     llLoading.visibility = View.INVISIBLE
                     vTip.visibility = View.GONE
@@ -1189,14 +1177,18 @@ class MainActivity : FragmentActivity() {
                 val suffix = if (current.isBlank()) "" else " • $current"
                 menu.add(0, MENU_CHANGE_COMPUTE, 1, "Change compute$suffix")
             }
-            menu.add(0, MENU_WEB_SERVER, 2, "Web server")
+            menu.add(0, MENU_MEDICAL_LIBRARY, 2, "Medical library")
+            menu.add(0, MENU_COPY, 5, "Copy last answer")
+            menu.add(0, MENU_EXPORT, 6, "Export conversation")
             menu.add(0, MENU_DIAGNOSTICS, 3, "Diagnostics")
             contextSettingsModel()?.let { menu.add(0, MENU_TEXT_CONTEXT, 4, "Text context window") }
             setOnMenuItemClickListener { item ->
                 when (item.itemId) {
                     MENU_MANAGE_MODELS -> btnModels.performClick()
                     MENU_CHANGE_COMPUTE -> showComputePickerForActiveModel()
-                    MENU_WEB_SERVER -> btnServer.performClick()
+                    MENU_MEDICAL_LIBRARY -> showMedicalLibrary()
+                    MENU_COPY -> copyLastMedicalAnswer()
+                    MENU_EXPORT -> exportMedicalConversation()
                     MENU_DIAGNOSTICS -> btnDiagnostics.performClick()
                     MENU_TEXT_CONTEXT -> showTextContextSettings()
                     else -> return@setOnMenuItemClickListener false
@@ -1216,7 +1208,7 @@ class MainActivity : FragmentActivity() {
 
     private fun showTextContextSettings() {
         val model = contextSettingsModel() ?: return
-        if (modelLoadJob?.isActive == true || isGenerating || DocumentProcessor.isProcessing()) {
+        if (modelLoadJob?.isActive == true || isGenerating || medicalImporting || DocumentProcessor.isProcessing()) {
             Toast.makeText(this, "Finish the current model operation first.", Toast.LENGTH_SHORT).show()
             return
         }
@@ -1270,7 +1262,7 @@ class MainActivity : FragmentActivity() {
             Toast.makeText(this, "model not loaded", Toast.LENGTH_SHORT).show()
             return
         }
-        if (DocumentProcessor.isProcessing() || isGenerating) {
+        if (DocumentProcessor.isProcessing() || isGenerating || medicalImporting) {
             Toast.makeText(this, "Finish or stop the current inference before unloading.", Toast.LENGTH_SHORT).show()
             return
         }
@@ -1305,6 +1297,7 @@ class MainActivity : FragmentActivity() {
     }
 
     private fun requestModelLoad(selectModelData: ModelData) {
+        if (medicalImporting || isGenerating) { Toast.makeText(this, "Finish the medical operation first", Toast.LENGTH_SHORT).show(); return }
         // Availability checks may query the SDK manager/filesystem. Keep them
         // off the main thread, then enter the normal compute-picker/load path.
         modelScope.launch {
@@ -1332,9 +1325,7 @@ class MainActivity : FragmentActivity() {
                 REQUEST_MODEL_MANAGEMENT,
             )
         }
-        btnServer.setOnClickListener {
-            startActivity(Intent(this, ServerActivity::class.java))
-        }
+        btnServer.setOnClickListener { showMedicalLibrary() }
         btnDiagnostics.setOnClickListener {
             startActivity(Intent(this, DiagnosticsActivity::class.java))
         }
@@ -1343,10 +1334,8 @@ class MainActivity : FragmentActivity() {
             if (hasLoadedModel()) showComputePickerForActiveModel()
         }
 
-        btnAddImage.setOnClickListener {
-            openGallery()
-        }
-        btnAttachText.setOnClickListener { openTextTranscriptPicker() }
+        btnAddImage.setOnClickListener { showMedicalLibrary() }
+        btnAttachText.setOnClickListener { showMedicalLibrary() }
         btnDocumentMode.setOnClickListener {
             documentLectureMode = !documentLectureMode
             refreshDocumentUi()
@@ -1357,7 +1346,7 @@ class MainActivity : FragmentActivity() {
         }
 
         btnClearHistory.setOnClickListener {
-            clearHistory()
+            if (!isGenerating && !medicalImporting) { medicalFollowup = null; messages.clear(); chatList.clear(); vlmChatList.clear(); reloadRecycleView() }
         }
         /*
          * Step 3. download model. ModelDownloadService owns the transfer, so
@@ -1412,257 +1401,131 @@ class MainActivity : FragmentActivity() {
         /*
          * Step 5. send message
          */
-        btnSend.setOnClickListener {
-            if (!hasLoadedModel()) {
-                Toast
-                    .makeText(this@MainActivity, "please load model first", Toast.LENGTH_SHORT)
-                    .show()
-                return@setOnClickListener
-            }
-            // Transcript attachments use a bounded document pipeline instead
-            // of stuffing the entire file into one model context.
-            if (selectedDocuments.isNotEmpty()) {
-                if (isGenerating) return@setOnClickListener
-                sendDocumentRequest(etInput.text.trim().toString())
-                return@setOnClickListener
-            }
-
-            // UI inference and the local API share the same native model handle.
-            // InferenceBridge owns the process-wide mutex so Activity teardown can
-            // never strand a lock that blocks all future requests.
-            if (isGenerating) return@setOnClickListener
-            if (DocumentProcessor.isProcessing()) {
-                Toast.makeText(this, "A transcript task is already using the model.", Toast.LENGTH_SHORT).show()
-                return@setOnClickListener
-            }
-            if (InferenceBridge.isBusy()) {
-                Toast.makeText(this, "The model is busy serving another request.", Toast.LENGTH_SHORT).show()
-                return@setOnClickListener
-            }
-
-            val inputString = etInput.text.trim().toString()
-            val imageFiles = savedImageFiles.toList()
-            isGenerating = true
-            streamingMessageIndex = -1
-            lastStreamUiUpdateMs = 0L
-            DiagnosticsLogger.checkpoint("INFERENCE_BEGIN", "model=${InferenceBridge.activeModelName.orEmpty()}")
-            refreshSendButtonState()
-
-            modelScope.launch {
-                val ran = InferenceBridge.tryRunExclusive {
-                    try {
-                        if (!hasLoadedModel()) {
-                            runOnUiThread {
-                                Toast.makeText(this@MainActivity, "model not loaded", Toast.LENGTH_SHORT).show()
-                            }
-                            return@tryRunExclusive
-                        }
-
-                        runOnUiThread {
-                            if (imageFiles.isNotEmpty()) {
-                                messages.add(Message("", MessageType.IMAGES, imageFiles))
-                                reloadRecycleView()
-                            }
-                            if (inputString.isNotEmpty()) {
-                                messages.add(Message(inputString, MessageType.USER))
-                                reloadRecycleView()
-                            }
-                            // Do not erase text the user typed after tapping Send.
-                            if (etInput.text.trim().toString() == inputString) etInput.setText("")
-                            etInput.clearFocus()
-                            val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
-                            imm.hideSoftInputFromWindow(etInput.windowToken, 0)
-                            savedImageFiles.removeAll(imageFiles)
-                            refreshTopScrollContainer()
-                            showLoadingIndicator()
-                        }
-
-                        val selectModelData = modelList.firstOrNull { it.id == selectModelId }
-                            ?: error("Selected model is no longer in the catalog")
-                        val isNpu = ModelPathResolver.resolve(this@MainActivity, selectModelData)?.runtime_id == "qairt"
-                        Log.d(TAG, "isNpu: $isNpu")
-
-                        val sb = StringBuilder()
-                        val tools: String? = null
-                        if (isLoadVlmModel) {
-                            val contents = imageFiles
-                                .map { VlmContent("image", it.absolutePath) }
-                                .toMutableList()
-                            contents.add(VlmContent("text", inputString))
-                            val sendMsg = VlmChatMessage(role = "user", contents = contents)
-                            vlmChatList.add(sendMsg)
-                            trimVlmHistoryForMemory()
-                            ensureValidVlmHistoryForTemplate(sendMsg)
-                            var generationCompleted = false
-                            try {
-                                Log.d(TAG, "applying VLM chat template; turns=${vlmChatList.size}")
-                                vlmWrapper
-                                    .applyChatTemplate(vlmChatList.toTypedArray(), tools, enableThinking)
-                                    .onSuccess { result ->
-                                        Log.d(TAG, "VLM chat template prepared; chars=${result.formattedText.length}")
-                                        val resetCode = vlmWrapper.reset()
-                                        check(resetCode == 0) { "VLM context reset failed (rc=$resetCode)" }
-                                        val baseConfig = GenerationConfigSample().toGenerationConfig()
-                                        // Only inject the current turn's media. The complete
-                                        // text prompt is rebuilt every request, while media
-                                        // paths must correspond only to current markers.
-                                        val configWithMedia = vlmWrapper.injectMediaPathsToConfig(
-                                            arrayOf(sendMsg),
-                                            baseConfig,
-                                        )
-                                        Log.d(TAG, "Config has ${configWithMedia.imageCount} images")
-                                        vlmWrapper
-                                            .generateStreamFlow(result.formattedText, configWithMedia)
-                                            .collect { streamResult ->
-                                                if (streamResult is LlmStreamResult.Completed) generationCompleted = true
-                                                handleResult(sb, streamResult)
-                                            }
-                                    }.onFailure { error ->
-                                        runOnUiThread {
-                                            Toast.makeText(
-                                                this@MainActivity,
-                                                error.message ?: "VLM generation failed",
-                                                Toast.LENGTH_SHORT,
-                                            ).show()
-                                        }
-                                    }
-                            } finally {
-                                // A failed template/generation must not silently become
-                                // part of the next request's conversational history.
-                                if (!generationCompleted && vlmChatList.lastOrNull() === sendMsg) {
-                                    vlmChatList.removeAt(vlmChatList.lastIndex)
-                                }
-                            }
-                        } else {
-                            val sendMsg = ChatMessage(role = "user", inputString)
-                            chatList.add(sendMsg)
-                            trimLlmHistoryForMemory()
-                            ensureValidLlmHistoryForTemplate(sendMsg)
-                            var generationCompleted = false
-                            try {
-                                val messagePairs = chatList.map { it.role to it.content }
-                                val safePrompt = InferenceBridge.renderSafeTextChatPrompt(messagePairs, enableThinking)
-                                val formattedPrompt = if (safePrompt != null) {
-                                    Log.d(TAG, "LLM prompt prepared with Kotlin Qwen template; chars=${safePrompt.length}")
-                                    safePrompt
-                                } else {
-                                    val nativeTemplate = llmWrapper.applyChatTemplate(
-                                        chatList.toTypedArray(),
-                                        tools,
-                                        enableThinking,
-                                    )
-                                    if (nativeTemplate.isFailure) {
-                                        val error = nativeTemplate.exceptionOrNull()
-                                        runOnUiThread {
-                                            Toast.makeText(
-                                                this@MainActivity,
-                                                error?.message ?: "LLM chat template failed",
-                                                Toast.LENGTH_SHORT,
-                                            ).show()
-                                        }
-                                        return@tryRunExclusive
-                                    }
-                                    nativeTemplate.getOrThrow().formattedText.also {
-                                        Log.d(TAG, "LLM native chat template prepared; chars=${it.length}")
-                                    }
-                                }
-
-                                val safeMaxTokens = InferenceBridge.safeResponseBudget(
-                                    formattedPrompt,
-                                    PerformanceTuning.DEFAULT_RESPONSE_TOKENS,
-                                )
-                                if (safeMaxTokens < PerformanceTuning.MIN_RESPONSE_TOKENS) {
-                                    runOnUiThread {
-                                        Toast.makeText(
-                                            this@MainActivity,
-                                            "Conversation exceeds the ${InferenceBridge.contextWindowTokens}-token context budget (estimated ${PerformanceTuning.estimatePromptTokens(formattedPrompt)} prompt tokens). Shorten the prompt or change Text context window and reload if supported.",
-                                            Toast.LENGTH_LONG,
-                                        ).show()
-                                    }
-                                    return@tryRunExclusive
-                                }
-                                // GenieX 0.4.x retains native KV state. This UI path
-                                // sends the complete templated conversation each time,
-                                // so reset before generation just like InferenceBridge.
-                                val resetCode = llmWrapper.reset()
-                                check(resetCode == 0) { "LLM context reset failed (rc=$resetCode)" }
-                                llmWrapper
-                                    .generateStreamFlow(
-                                        formattedPrompt,
-                                        GenerationConfigSample(maxTokens = safeMaxTokens).toGenerationConfig(),
-                                    ).collect { streamResult ->
-                                        if (streamResult is LlmStreamResult.Completed) generationCompleted = true
-                                        handleResult(sb, streamResult)
-                                    }
-                            } finally {
-                                if (!generationCompleted && chatList.lastOrNull() === sendMsg) {
-                                    chatList.removeAt(chatList.lastIndex)
-                                }
-                            }
-                        }
-                    } catch (error: kotlinx.coroutines.CancellationException) {
-                        throw error
-                    } catch (error: Throwable) {
-                        DiagnosticsLogger.log("ERROR", TAG, "UI inference failed", error)
-                        runOnUiThread {
-                            Toast.makeText(
-                                this@MainActivity,
-                                error.message ?: "Inference failed",
-                                Toast.LENGTH_LONG,
-                            ).show()
-                        }
-                    } finally {
-                        removeLoadingIndicator()
-                        DiagnosticsLogger.checkpoint(
-                            "INFERENCE_COMPLETE",
-                            "model=${InferenceBridge.activeModelName.orEmpty()}",
-                        )
-                        runOnUiThread {
-                            isGenerating = false
-                            refreshSendButtonState()
-                        }
-                    }
-                }
-
-                if (!ran) {
-                    runOnUiThread {
-                        isGenerating = false
-                        Toast.makeText(
-                            this@MainActivity,
-                            "The model became busy serving another request. Try again.",
-                            Toast.LENGTH_SHORT,
-                        ).show()
-                        refreshSendButtonState()
-                    }
-                }
-            }
-        }
+        btnSend.setOnClickListener { sendMedicalQuestion() }
 
         /*
          * Step 6. others
          */
         btnUnloadModel.setOnClickListener { requestModelUnload() }
         btnStop.setOnClickListener {
-            documentStopRequested = true
-            documentJob?.cancel()
-            if (!hasLoadedModel()) {
-                Toast
-                    .makeText(
-                        this@MainActivity,
-                        "model not loaded",
-                        Toast.LENGTH_SHORT,
-                    ).show()
-                return@setOnClickListener
+            medicalStopRequested = true
+            modelScope.launch { InferenceBridge.stopActiveStream() }
+        }
+    }
+
+    private fun showMedicalLibrary() {
+        if (isGenerating || medicalImporting || modelLoadJob?.isActive == true) return
+        AlertDialog.Builder(this)
+            .setTitle("Offline medical library")
+            .setMessage(medicalLibrary.status() + "\n\nImport prepared standalone .db files from your computer. Databases are copied into private app storage. No remote medical search is used.")
+            .setPositiveButton("Import databases") { _, _ ->
+                val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                    addCategory(Intent.CATEGORY_OPENABLE)
+                    type = "*/*"
+                    putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
+                startActivityForResult(intent, REQUEST_MEDICAL_IMPORT)
             }
-            // Stop streaming
-            modelScope.launch {
-                if (isLoadVlmModel) {
-                    vlmWrapper.stopStream()
-                } else if (isLoadLlmModel) {
-                    llmWrapper.stopStream()
+            .setNegativeButton("Close", null)
+            .show()
+    }
+
+    private fun importMedicalFiles(data: Intent?) {
+        if (isGenerating || medicalImporting || modelLoadJob?.isActive == true) return
+        val uris = mutableListOf<Uri>()
+        data?.clipData?.let { c -> for (i in 0 until c.itemCount) uris.add(c.getItemAt(i).uri) }
+        if (uris.isEmpty()) data?.data?.let { uris.add(it) }
+        if (uris.isEmpty()) return
+        medicalImporting = true
+        refreshSendButtonState()
+        messages.add(Message("Importing local database files. Keep the app open.", MessageType.PROFILE))
+        reloadRecycleView()
+        modelScope.launch {
+            val results = mutableListOf<String>()
+            try {
+                for (uri in uris.distinct()) {
+                    try { results.add("Imported: " + medicalLibrary.importFile(uri)) }
+                    catch (e: kotlinx.coroutines.CancellationException) { throw e }
+                    catch (e: Exception) { results.add("Import failed: " + (e.message ?: "Unknown error")) }
+                }
+            } finally {
+                runOnUiThread {
+                    medicalImporting = false
+                    medicalFollowup = null
+                    if (!isDestroyed && !isFinishing) {
+                        messages.add(Message(results.joinToString("\n") + "\n\n" + medicalLibrary.status(), MessageType.ASSISTANT))
+                        reloadRecycleView()
+                        refreshSendButtonState()
+                    }
                 }
             }
         }
+    }
+
+    private fun sendMedicalQuestion() {
+        if (isGenerating || medicalImporting || modelLoadJob?.isActive == true || InferenceBridge.isBusy()) return
+        val question = etInput.text.toString().trim()
+        if (question.isBlank()) return
+        val previous = medicalFollowup
+        medicalStopRequested = false
+        isGenerating = true
+        etInput.setText("")
+        etInput.clearFocus()
+        (getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager).hideSoftInputFromWindow(etInput.windowToken, 0)
+        messages.add(Message(question, MessageType.USER))
+        reloadRecycleView()
+        showLoadingIndicator()
+        refreshSendButtonState()
+        modelScope.launch {
+            var followup: String? = null
+            val answer = try {
+                val reply = medicalLibrary.answer(question, previous)
+                followup = reply.followup
+                // The model is only allowed to select source excerpts. Invalid output is discarded.
+                // No unvalidated model-written medical assertions are displayed.
+                val packet = MedicalEvidence.selectionPrompt(question, reply.excerpts, InferenceBridge.contextWindowTokens)
+                var focus = ""
+                if (!medicalStopRequested && InferenceBridge.isLoaded() && packet != null) {
+                    val selected = InferenceBridge.generateText(listOf("user" to packet.first), enableThinking = false, maxTokens = 48)
+                        .getOrNull()?.let { MedicalEvidence.selection(it, packet.second) }.orEmpty()
+                    if (selected.isNotEmpty()) focus = "\n\n**AI-selected source excerpts (not a clinical conclusion)**\n" + selected.joinToString("\n\n") { "[${it.id}] ${it.heading}\n${it.body}" }
+                }
+                if (medicalStopRequested) "Stopped. No partial answer shown." else "## ${reply.title}\n\n${reply.text}$focus"
+            } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+            catch (e: Exception) { "Medical retrieval failed. No model-memory answer was generated. ${e.message ?: "Unknown error"}" }
+            runOnUiThread {
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                isGenerating = false
+                removeLoadingIndicatorOnMainThread()
+                refreshSendButtonState()
+                medicalFollowup = if (medicalStopRequested) null else followup
+                messages.add(Message(answer, MessageType.ASSISTANT))
+                trimUiTranscriptForMemory()
+                reloadRecycleView()
+            }
+        }
+    }
+
+    private fun copyLastMedicalAnswer() {
+        val answer = messages.lastOrNull { it.type == MessageType.ASSISTANT }?.content ?: return
+        (getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager).setPrimaryClip(ClipData.newPlainText("GenieX Medical", answer))
+        Toast.makeText(this, "Copied last response", Toast.LENGTH_SHORT).show()
+    }
+
+    private fun exportMedicalConversation() {
+        if (isGenerating || medicalImporting) return
+        val transcript = messages.filter { it.type == MessageType.USER || it.type == MessageType.ASSISTANT }
+            .joinToString("\n\n---\n\n") { "${if (it.type == MessageType.USER) "Question" else "Response"}:\n${it.content}" }
+        if (transcript.isBlank()) return
+        AlertDialog.Builder(this).setTitle("Export medical conversation")
+            .setMessage("The export contains local medical source text and your questions. Save only to a trusted local location; do not share proprietary or patient data without permission.")
+            .setPositiveButton("Choose destination") { _, _ ->
+                pendingExport = transcript
+                startActivityForResult(Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+                    addCategory(Intent.CATEGORY_OPENABLE); type = "text/plain"; putExtra(Intent.EXTRA_TITLE, "geniex-medical-chat.txt")
+                }, REQUEST_MEDICAL_EXPORT)
+            }.setNegativeButton("Cancel", null).show()
     }
 
     private fun getAvailableMemoryBytes(): Long {
@@ -2020,7 +1883,18 @@ class MainActivity : FragmentActivity() {
         data: Intent?,
     ) {
         super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == REQUEST_MEDICAL_EXPORT) {
+            val text = pendingExport
+            pendingExport = null
+            val uri = data?.data
+            if (resultCode == Activity.RESULT_OK && uri != null && text != null) modelScope.launch {
+                val ok = runCatching { contentResolver.openOutputStream(uri)?.use { it.write(text.toByteArray(Charsets.UTF_8)) } ?: error("Cannot open export") }.isSuccess
+                runOnUiThread { Toast.makeText(this@MainActivity, if (ok) "Conversation exported" else "Export failed", Toast.LENGTH_SHORT).show() }
+            }
+            return
+        }
         if (resultCode != Activity.RESULT_OK) return
+        if (requestCode == REQUEST_MEDICAL_IMPORT) { importMedicalFiles(data); return }
 
         if (requestCode == REQUEST_MODEL_MANAGEMENT) {
             val modelId = data?.getStringExtra(ModelManagementActivity.EXTRA_SELECTED_MODEL_ID)
@@ -2040,53 +1914,6 @@ class MainActivity : FragmentActivity() {
             return
         }
 
-        if (requestCode == REQUEST_TEXT_TRANSCRIPTS) {
-            importSelectedTextTranscripts(data)
-            return
-        }
-
-        modelScope.launch {
-            var sourceFile: File? = null
-            val deleteSourceAfter = requestCode == 1
-            try {
-                sourceFile = when (requestCode) {
-                    1 -> {
-                        val uri = data?.data ?: return@launch
-                        val tempDir = (WorkingDirectoryManager.workspace(this@MainActivity)?.temp
-                            ?: File(filesDir, "tmp")).apply { mkdirs() }
-                        val temp = File(tempDir, "import_${System.currentTimeMillis()}.img")
-                        contentResolver.openInputStream(uri)?.use { input ->
-                            temp.outputStream().buffered().use { output -> input.copyTo(output, 128 * 1024) }
-                        } ?: return@launch
-                        temp
-                    }
-                    else -> null
-                }
-                val source = sourceFile ?: return@launch
-                if (!source.exists()) return@launch
-
-                val attachmentsDir = WorkingDirectoryManager.workspace(this@MainActivity)?.attachments ?: filesDir
-                attachmentsDir.mkdirs()
-                val outputFile = File(attachmentsDir, "chat_${System.currentTimeMillis()}.jpg")
-                ImgUtil.squareCrop(
-                    imageFile = source,
-                    outFile = outputFile,
-                    size = vlmVisionConfig?.imageSize ?: FALLBACK_VLM_IMAGE_SIZE,
-                    quality = 90,
-                )
-                savedImageFiles.add(outputFile)
-                runOnUiThread { refreshTopScrollContainer() }
-            } catch (e: Exception) {
-                DiagnosticsLogger.log("ERROR", TAG, "image preprocessing failed", e)
-                runOnUiThread {
-                    Toast.makeText(this@MainActivity, "Could not prepare image: ${e.message}", Toast.LENGTH_LONG).show()
-                }
-            } finally {
-                if (deleteSourceAfter) {
-                    runCatching { sourceFile?.delete() }
-                }
-            }
-        }
     }
 
     private fun openTextTranscriptPicker() {
@@ -2419,6 +2246,11 @@ class MainActivity : FragmentActivity() {
     }
 
     companion object {
+        private const val REQUEST_MEDICAL_IMPORT = 3003
+        private const val REQUEST_MEDICAL_EXPORT = 3004
+        private const val MENU_MEDICAL_LIBRARY = 4106
+        private const val MENU_COPY = 4107
+        private const val MENU_EXPORT = 4108
         private const val REQUEST_TEXT_TRANSCRIPTS = 3001
         private const val REQUEST_MODEL_MANAGEMENT = 3002
         private const val MENU_MANAGE_MODELS = 4101
