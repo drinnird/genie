@@ -79,7 +79,7 @@ jobs:
         run: |
           set -euo pipefail
           VERSION_CODE=$((10#$RUN_NUMBER * 1000 + 10#$RUN_ATTEMPT))
-          VERSION_NAME="4.0-alpha.${RUN_NUMBER}.${RUN_ATTEMPT}"
+          VERSION_NAME="4.1-alpha.${RUN_NUMBER}.${RUN_ATTEMPT}"
           RELEASE_TAG="geniex-v${VERSION_NAME}"
           APK_NAME="GenieX-Medical-v${VERSION_NAME}.apk"
 

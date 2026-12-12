@@ -2,7 +2,7 @@ package com.geniex.demo.medical
 
 /** Versioned educational fixtures; expected answers never enter model prompts. */
 object MedicalRegression {
-    const val suiteVersion = "4.0.0"
+    const val suiteVersion = "4.1.0"
     data class Case(val id:String,val group:String,val question:String,val requires:Set<String>,val expected:List<String>,val audit:List<String> = emptyList(),val forbidden:List<String> = emptyList(),val needsModel:Boolean=false,val review:Boolean=false)
     data class Result(val id:String,val question:String,val status:String,val reason:String,val elapsedMs:Long,val transcript:String)
     private val iv=setOf(MedicalLibrary.IV)
@@ -66,8 +66,16 @@ object MedicalRegression {
         MedicalEvidence.Excerpt("SYNTHETIC:2","Synthetic record B","Chemical stability was not assessed in this synthetic test record."),
         MedicalEvidence.Excerpt("SYNTHETIC:3","Synthetic record C","The physical observation was recorded, but the storage temperature was not specified.")
     ),context)
+    fun contextCheck(loaded:Boolean,runtime:String?,saved:Int?,active:Int?):Result {
+        val applicable=loaded && runtime.equals("llama_cpp",ignoreCase=true) && saved!=null && active!=null
+        val ok=if(saved==0) active==1024 || active==2048 else active==saved
+        return Result("CTX-01","Verify configured text context against saved preference",
+            if(!applicable) "SKIP" else if(ok) "PASS" else "FAIL",
+            if(!applicable) "Load a configurable llama.cpp text model" else "Fixed context must match saved value; Auto may select 1024 or 2048",
+            0,"Saved context: ${saved ?: "N/A"} (0 = Auto)\nConfigured context: ${active ?: "N/A"}\nRuntime: ${runtime ?: "N/A"}\nThis checks the app configuration, not native capacity or maximum usable prompt length.")
+    }
     fun counts(results:List<Result>)=listOf("PASS","FAIL","REVIEW","SKIP","CANCELLED").joinToString(" | "){s->"$s: ${results.count{it.status==s}}"}
-    fun report(build:String,utc:String,model:String,compute:String,context:Int?,installed:Set<String>,results:List<Result>,elapsed:Long,stopped:Boolean,expectedCount:Int=cases.size+1,mode:String="Full")=buildString {
+    fun report(build:String,utc:String,model:String,compute:String,context:Int?,installed:Set<String>,results:List<Result>,elapsed:Long,stopped:Boolean,expectedCount:Int=cases.size+2,mode:String="Full")=buildString {
         append("GenieX Medical - automated regression report\nBuild: $build\nSuite: $suiteVersion ($mode)\nCompleted (UTC): $utc\nModel: $model\nRequested compute: $compute\nConfigured context: ${context ?: "N/A"}\nInstalled libraries: ${installed.sorted().joinToString()}\nRun status: ${if(stopped) "STOPPED (partial report)" else "Finished"}\nRecorded checks: ${results.size}/$expectedCount\nTotal elapsed: $elapsed ms\n${counts(results)}\n")
         append("Checks are structural regression markers, not clinical validation. Exact IDs/counts refer to the development library; updated databases may differ. No expected answers are sent to the production question pipeline. Timings are wall-clock, not measured backend utilization. Review proprietary source excerpts before sharing.\n")
         for(r in results) append("\n--------------------\n${r.id} | ${r.status} | ${r.elapsedMs} ms\nQuestion: ${r.question}\nAssessment: ${r.reason}\n\n${r.transcript}\n")

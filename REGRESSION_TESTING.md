@@ -23,3 +23,7 @@ Suite 3.0.0 has 23 production cases plus MODEL-01. REASON-01 through REASON-06 e
 ## Alpha 4 additions
 
 Suite 4.0.0 retains prior test IDs and adds REASON-07 through REASON-13 plus IV-06. The Quick suite retains complete selected conversation groups; Full includes all production cases and MODEL-01. Reports identify the selected mode and expected count. Claim review output, supporting source quotes, coverage and diagnostics are included. Coverage measures same-model review outcomes, not clinical correctness. Use independently reviewed cases to evaluate calibration before interpreting confidence as probability. See ALPHA4_RELEASE.md for limits and the 8192-token default.
+
+## Alpha 4.1 hotfix
+
+Suite 4.1.0 adds CTX-01 to both suites; 33 full checks. The check compares configured context with saved preference (Auto accepts 1024 or 2048), not actual backend capacity. Existing cases retained.

@@ -31,16 +31,18 @@ object PerformanceTuning {
         }
 
         val lowMemory = availableBytes > 0L && availableBytes < LOW_MEMORY_BATCH_THRESHOLD_BYTES
+        val choice = sanitizeContextChoice(requestedContext)
+        val context = if (choice != 0) choice else if (lowMemory) LLAMA_LOW_MEMORY_CONTEXT_TOKENS else LLAMA_CONTEXT_TOKENS
         return if (lowMemory) {
             LlamaConfig(
-                nCtx = LLAMA_LOW_MEMORY_CONTEXT_TOKENS,
+                nCtx = context,
                 nThreads = threads,
                 nBatch = 128,
                 nUBatch = 64,
             )
         } else {
             LlamaConfig(
-                nCtx = sanitizeContextChoice(requestedContext).takeIf { it != 0 } ?: LLAMA_CONTEXT_TOKENS,
+                nCtx = context,
                 nThreads = threads,
                 nBatch = 256,
                 nUBatch = 128,
@@ -55,13 +57,10 @@ object PerformanceTuning {
     const val MAX_API_MESSAGES = 48
     const val MAX_API_HISTORY_CHARS = 64_000
 
-    // Generation/context policy. The loaded llama.cpp context is deliberately
-    // conservative for phone memory, so output must be budgeted against the
-    // prompt instead of blindly requesting a context-sized response.
-    // GenieX itself defaults ModelConfig.nCtx to 2048. Keep that useful
-    // baseline on phones with adequate free RAM; fall back to 1024 only when
-    // Android reports less than our low-memory threshold. This also lets the
-    // streaming document summarizer process substantially larger chunks.
+    // Explicit text contexts, including the 8192 default, are honored.
+    // Only Auto selects context from available RAM. Low available RAM still
+    // reduces batch sizes, independent of context. Android load preflight
+    // remains responsible for blocking unsafe memory conditions.
     const val DEFAULT_TEXT_CONTEXT_TOKENS = 8192
     const val LLAMA_CONTEXT_TOKENS = 2048
     const val LLAMA_LOW_MEMORY_CONTEXT_TOKENS = 1024

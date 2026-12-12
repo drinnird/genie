@@ -15,5 +15,12 @@ fun main(){
     val report=MedicalRegression.report("test","now","model","hybrid",8192,setOf("db"),listOf(MedicalRegression.Result("IV-01","question","PASS","marker",1,"μg/mL ≥")),3,true)
     check(report.contains("STOPPED") && report.contains("μg/mL ≥") && report.contains("PASS: 1"))
     check(MedicalRegression.cases.map{it.id}.distinct().size==MedicalRegression.cases.size)
+    check(MedicalRegression.contextCheck(true,"llama_cpp",8192,8192).status=="PASS")
+    check(MedicalRegression.contextCheck(true,"llama_cpp",8192,1024).status=="FAIL")
+    check(MedicalRegression.contextCheck(true,"llama_cpp",0,1024).status=="PASS")
+    check(MedicalRegression.contextCheck(true,"llama_cpp",0,2048).status=="PASS")
+    check(MedicalRegression.contextCheck(true,"llama_cpp",0,8192).status=="FAIL")
+    check(MedicalRegression.contextCheck(false,null,null,null).status=="SKIP")
+    check(MedicalRegression.contextCheck(true,"qairt",8192,2048).status=="SKIP")
     println("Medical regression suite tests passed")
 }

@@ -93,3 +93,7 @@ Context policy:
 PASS: all context selection, low-memory fallback, invalid input, and response-budget assertions
 
 Android XML parse passed. Android APK build unavailable; no on-device or model execution tests performed.
+
+Alpha 4.1 targeted retest: PASS context selection, Auto-only fallback, fixed context preservation, batch sizes, threshold boundaries and response budget. Other results above from Alpha 4.
+
+Alpha 4.1 full desktop rerun: all repository, policy, chat-history, regression, preparation and knowledge tests passed; XML parsing passed. Context test passed. Android MainActivity diagnostics changes were inspected but not compiled against Android SDK.

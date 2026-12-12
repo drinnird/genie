@@ -4,7 +4,7 @@ This source release builds on Alpha 3, retains the original Qwen 3.5 2B, preserv
 
 ## Install
 
-Use the existing GitHub Actions build workflow, same application ID (`com.geniex.demo`), signing key and monotonic versionCode. Install as an update; do not uninstall or clear app storage. Save chat before updating. Existing optional `medical-knowledge.db` remains compatible; no database reconversion or reindexing is required unless the original library changes. See ALPHA22_RELEASE.md for optional index setup. The default text context for an unset model preference is now 8192 tokens. Explicit existing per-model preferences are retained. Auto remains 1024/2048, the existing low-memory fallback remains 1024 (under the existing threshold), and fixed-context QAIRT runtimes remain unchanged. This is a token count, not an allocation of 8 GB of RAM. Reload a text model to apply a changed setting.
+Use the existing GitHub Actions build workflow, same application ID (`com.geniex.demo`), signing key and monotonic versionCode. Install as an update; do not uninstall or clear app storage. Save chat before updating. Existing optional `medical-knowledge.db` remains compatible; no database reconversion or reindexing is required unless the original library changes. See ALPHA22_RELEASE.md for optional index setup. The default text context for an unset model preference is now 8192 tokens. Explicit existing per-model preferences are retained. In Alpha 4.1, only Auto selects 1024/2048 according to free memory; fixed choices are honored, with smaller batches under 4 GiB available RAM, and fixed-context QAIRT runtimes remain unchanged. This is a token count, not an allocation of 8 GB of RAM. Reload a text model to apply a changed setting.
 
 ## Intelligence pipeline
 
